@@ -6,7 +6,7 @@ use glam::Vec3;
 use crate::scene::{INSTANCE_BYTES, Instance, linear, rgba};
 use crate::{Camera, Scene};
 
-/// The texture format of a frame: what GPUI's images hold (BGRA), stored as sRGB.
+/// The texture format of a frame read back to the CPU: what GPUI's images hold (BGRA), sRGB.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Samples per pixel when the adapter allows it.
@@ -78,6 +78,8 @@ pub enum RenderError {
         height: u32,
         max: u32,
     },
+    /// The renderer draws into a host's texture and has no frame of its own to read back.
+    NoReadback,
 }
 
 impl fmt::Display for RenderError {
@@ -89,20 +91,32 @@ impl fmt::Display for RenderError {
             RenderError::Size { width, height, max } => {
                 write!(f, "frame size {width}×{height} is outside 1..={max}")
             }
+            RenderError::NoReadback => {
+                write!(
+                    f,
+                    "this renderer draws into a host's texture, not a frame of its own"
+                )
+            }
         }
     }
 }
 
 impl std::error::Error for RenderError {}
 
-/// Textures of one frame size.
+/// The multisampled colour and the depth of one frame size.
 struct Targets {
     width: u32,
     height: u32,
     msaa: Option<wgpu::TextureView>,
     depth: wgpu::TextureView,
-    resolve: wgpu::Texture,
-    readback: wgpu::Buffer,
+}
+
+/// A frame of the renderer's own and the buffer it is read back through.
+struct Readback {
+    width: u32,
+    height: u32,
+    frame: wgpu::Texture,
+    buffer: wgpu::Buffer,
     padded_row: u32,
 }
 
@@ -113,12 +127,17 @@ struct Instances {
     count: u32,
 }
 
-/// Draws scenes offscreen and hands back the pixels.
+/// Draws scenes, either offscreen with the pixels handed back ([`Renderer::new`],
+/// [`Renderer::draw`]) or into a texture of a host that shares its GPU device
+/// ([`Renderer::with_device`], [`Renderer::draw_into`]).
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter: String,
+    format: wgpu::TextureFormat,
     samples: u32,
+    /// Whether frames can be read back: only for a renderer with a device of its own.
+    owns_device: bool,
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     ground: wgpu::RenderPipeline,
@@ -129,12 +148,40 @@ pub struct Renderer {
     /// The see-through parts of the current scene, sorted again for every camera.
     see_through: Vec<Instance>,
     targets: Option<Targets>,
+    readback: Option<Readback>,
+}
+
+fn adapter_name(adapter: &wgpu::Adapter) -> String {
+    let info = adapter.get_info();
+    format!("{} ({:?})", info.name, info.backend)
+}
+
+fn samples_for(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> u32 {
+    let flags = adapter.get_texture_format_features(format).flags;
+    if flags.sample_count_supported(MSAA) {
+        MSAA
+    } else {
+        1
+    }
 }
 
 impl Renderer {
-    /// Open the GPU without any window.
+    /// Open a GPU device of its own, without any window; frames are read back with
+    /// [`Renderer::draw`].
     pub fn new() -> Result<Self, RenderError> {
         pollster::block_on(Self::open())
+    }
+
+    /// Draw on a host's device into the host's textures of `format`, with
+    /// [`Renderer::draw_into`]. `adapter` is the one the device came from.
+    pub fn with_device(
+        adapter: &wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let samples = samples_for(adapter, format);
+        Self::build(device, queue, adapter_name(adapter), format, samples, false)
     }
 
     /// The first adapter of the first backend set that has one.
@@ -160,17 +207,6 @@ impl Renderer {
 
     async fn open() -> Result<Self, RenderError> {
         let adapter = Self::find_adapter().await?;
-        let info = adapter.get_info();
-        let name = format!("{} ({:?})", info.name, info.backend);
-        let samples = if adapter
-            .get_texture_format_features(FORMAT)
-            .flags
-            .sample_count_supported(MSAA)
-        {
-            MSAA
-        } else {
-            1
-        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("hata"),
@@ -180,7 +216,25 @@ impl Renderer {
             })
             .await
             .map_err(|e| RenderError::Device(e.to_string()))?;
+        let samples = samples_for(&adapter, FORMAT);
+        Ok(Self::build(
+            device,
+            queue,
+            adapter_name(&adapter),
+            FORMAT,
+            samples,
+            true,
+        ))
+    }
 
+    fn build(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        adapter: String,
+        format: wgpu::TextureFormat,
+        samples: u32,
+        owns_device: bool,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene"),
             source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
@@ -217,7 +271,6 @@ impl Renderer {
             bind_group_layouts: &[Some(&layout_globals)],
             immediate_size: 0,
         });
-
         let part_attributes = wgpu::vertex_attr_array![
             0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3, 4 => Float32x4
         ];
@@ -264,7 +317,7 @@ impl Renderer {
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: FORMAT,
+                        format,
                         blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -274,22 +327,24 @@ impl Renderer {
             })
         };
         let ground = pipeline("ground", "ground_vs", "ground_fs", &[], None, None, true);
+        let back = Some(wgpu::Face::Back);
         let opaque = pipeline(
             "opaque",
             "part_vs",
             "part_fs",
             &part_buffers,
-            Some(wgpu::Face::Back),
+            back,
             None,
             true,
         );
+        let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
         let translucent = pipeline(
             "translucent",
             "part_vs",
             "part_fs",
             &part_buffers,
-            Some(wgpu::Face::Back),
-            Some(wgpu::BlendState::ALPHA_BLENDING),
+            back,
+            blend,
             false,
         );
         let empty = || Instances {
@@ -297,11 +352,13 @@ impl Renderer {
             capacity: 0,
             count: 0,
         };
-        Ok(Renderer {
+        Renderer {
             device,
             queue,
-            adapter: name,
+            adapter,
+            format,
             samples,
+            owns_device,
             globals,
             bind_group,
             ground,
@@ -311,7 +368,8 @@ impl Renderer {
             translucent_parts: empty(),
             see_through: Vec::new(),
             targets: None,
-        })
+            readback: None,
+        }
     }
 
     /// The adapter in use, for the status line and for reports.
@@ -324,65 +382,89 @@ impl Renderer {
         self.samples
     }
 
-    fn targets(&mut self, width: u32, height: u32) -> Result<&Targets, RenderError> {
+    fn check_size(&self, width: u32, height: u32) -> Result<(), RenderError> {
         let max = self.device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width > max || height > max {
             return Err(RenderError::Size { width, height, max });
         }
-        let fits = self
-            .targets
-            .as_ref()
-            .is_some_and(|t| t.width == width && t.height == height);
-        if !fits {
-            let size = wgpu::Extent3d {
+        Ok(())
+    }
+
+    fn texture(
+        &self,
+        label: &str,
+        (width, height): (u32, u32),
+        format: wgpu::TextureFormat,
+        samples: u32,
+        usage: wgpu::TextureUsages,
+    ) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
-            };
-            let texture = |label: &str, format, samples, usage| {
-                self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size,
-                    mip_level_count: 1,
-                    sample_count: samples,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                })
-            };
-            let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
-            let msaa = (self.samples > 1).then(|| {
-                texture("msaa", FORMAT, self.samples, attachment).create_view(&Default::default())
-            });
-            let depth =
-                texture("depth", DEPTH, self.samples, attachment).create_view(&Default::default());
-            let resolve = texture(
-                "frame",
-                FORMAT,
-                1,
-                attachment | wgpu::TextureUsages::COPY_SRC,
-            );
-            let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-            let padded_row = (width * 4).div_ceil(align) * align;
-            let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("readback"),
-                size: padded_row as u64 * height as u64,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            self.targets = Some(Targets {
-                width,
-                height,
-                msaa,
-                depth,
-                resolve,
-                readback,
-                padded_row,
-            });
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    }
+
+    fn ensure_targets(&mut self, width: u32, height: u32) {
+        if self
+            .targets
+            .as_ref()
+            .is_some_and(|t| (t.width, t.height) == (width, height))
+        {
+            return;
         }
-        Ok(self.targets.as_ref().expect("made above"))
+        let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let size = (width, height);
+        let msaa = (self.samples > 1).then(|| {
+            self.texture("msaa", size, self.format, self.samples, attachment)
+                .create_view(&Default::default())
+        });
+        let depth = self
+            .texture("depth", size, DEPTH, self.samples, attachment)
+            .create_view(&Default::default());
+        self.targets = Some(Targets {
+            width,
+            height,
+            msaa,
+            depth,
+        });
+    }
+
+    fn ensure_readback(&mut self, width: u32, height: u32) {
+        if self
+            .readback
+            .as_ref()
+            .is_some_and(|r| (r.width, r.height) == (width, height))
+        {
+            return;
+        }
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let frame = self.texture("frame", (width, height), self.format, 1, usage);
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_row = (width * 4).div_ceil(align) * align;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: padded_row as u64 * height as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.readback = Some(Readback {
+            width,
+            height,
+            frame,
+            buffer,
+            padded_row,
+        });
     }
 
     fn upload(
@@ -428,8 +510,8 @@ impl Renderer {
         self.queue.write_buffer(&self.globals, 0, &bytes);
     }
 
-    /// Make `scene` the one drawn by [`Renderer::draw`]. The solid parts go to the GPU here,
-    /// once, so a frame that only moves the camera sends nothing but the camera.
+    /// Make `scene` the one drawn from now on. The solid parts go to the GPU here, once, so a
+    /// frame that only moves the camera sends nothing but the camera.
     pub fn set_scene(&mut self, scene: &Scene) {
         Self::upload(
             &self.device,
@@ -453,16 +535,16 @@ impl Renderer {
         self.draw(camera, module_width, width, height)
     }
 
-    /// Draw the current scene through `camera` into a `width`×`height` frame and read it back.
-    /// `module_width` spaces the ground's module grid.
-    pub fn draw(
+    /// Record the scene through `camera` into `target`, a single-sample texture view of the
+    /// renderer's format and `width`×`height`. `module_width` spaces the ground's grid.
+    fn encode(
         &mut self,
+        target: &wgpu::TextureView,
         camera: &Camera,
         module_width: f32,
-        width: u32,
-        height: u32,
-    ) -> Result<Image, RenderError> {
-        self.targets(width, height)?;
+        (width, height): (u32, u32),
+    ) -> wgpu::CommandEncoder {
+        self.ensure_targets(width, height);
         self.write_globals(camera, width as f32 / height as f32, module_width);
         // See-through parts are drawn far to near, so the nearer ones blend over the farther.
         let eye = camera.eye();
@@ -481,7 +563,6 @@ impl Renderer {
         self.see_through = translucent;
 
         let targets = self.targets.as_ref().expect("made above");
-        let frame_view = targets.resolve.create_view(&Default::default());
         let sky = linear(rgba(SKY, 1.0));
         let clear = wgpu::Color {
             r: sky[0] as f64,
@@ -490,8 +571,8 @@ impl Renderer {
             a: 1.0,
         };
         let (view, resolve_target) = match &targets.msaa {
-            Some(msaa) => (msaa, Some(&frame_view)),
-            None => (&frame_view, None),
+            Some(msaa) => (msaa, Some(target)),
+            None => (target, None),
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
@@ -532,18 +613,57 @@ impl Renderer {
                 }
             }
         }
+        encoder
+    }
+
+    /// Draw the current scene into a host's texture view (`width`×`height`, single-sample, of
+    /// the format given to [`Renderer::with_device`]) and submit. Nothing leaves the GPU.
+    pub fn draw_into(
+        &mut self,
+        target: &wgpu::TextureView,
+        camera: &Camera,
+        module_width: f32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), RenderError> {
+        self.check_size(width, height)?;
+        let encoder = self.encode(target, camera, module_width, (width, height));
+        self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    /// Draw the current scene through `camera` into a `width`×`height` frame of the renderer's
+    /// own and read it back. `module_width` spaces the ground's module grid.
+    pub fn draw(
+        &mut self,
+        camera: &Camera,
+        module_width: f32,
+        width: u32,
+        height: u32,
+    ) -> Result<Image, RenderError> {
+        if !self.owns_device {
+            return Err(RenderError::NoReadback);
+        }
+        self.check_size(width, height)?;
+        self.ensure_readback(width, height);
+        let frame_view = {
+            let readback = self.readback.as_ref().expect("made above");
+            readback.frame.create_view(&Default::default())
+        };
+        let mut encoder = self.encode(&frame_view, camera, module_width, (width, height));
+        let readback = self.readback.as_ref().expect("made above");
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &targets.resolve,
+                texture: &readback.frame,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &targets.readback,
+                buffer: &readback.buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(targets.padded_row),
+                    bytes_per_row: Some(readback.padded_row),
                     rows_per_image: Some(height),
                 },
             },
@@ -556,8 +676,8 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
 
         let (done, ready) = mpsc::channel();
-        targets
-            .readback
+        readback
+            .buffer
             .map_async(wgpu::MapMode::Read, .., move |result| {
                 let _ = done.send(result);
             });
@@ -571,15 +691,15 @@ impl Renderer {
         let row = (width * 4) as usize;
         let mut bgra = Vec::with_capacity(row * height as usize);
         {
-            let mapped = targets
-                .readback
+            let mapped = readback
+                .buffer
                 .get_mapped_range(..)
                 .map_err(|e| RenderError::Readback(e.to_string()))?;
-            for line in mapped.chunks_exact(targets.padded_row as usize) {
+            for line in mapped.chunks_exact(readback.padded_row as usize) {
                 bgra.extend_from_slice(&line[..row]);
             }
         }
-        targets.readback.unmap();
+        readback.buffer.unmap();
         Ok(Image {
             width,
             height,

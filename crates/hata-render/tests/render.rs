@@ -181,3 +181,119 @@ fn the_ray_through_a_projected_point_passes_through_that_point() {
         "target not centred: {x}, {y}"
     );
 }
+
+/// A device the test opens itself, standing for a host such as a UI toolkit.
+fn host_device() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    descriptor.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+    let instance = wgpu::Instance::new(descriptor);
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()));
+    let adapter = match adapter {
+        Ok(a) => a,
+        Err(e) if std::env::var_os("HATA_NO_GPU").is_some() => {
+            eprintln!("skipped, HATA_NO_GPU set: {e}");
+            return None;
+        }
+        Err(e) => panic!("{e} (set HATA_NO_GPU=1 to skip GPU tests on a machine without one)"),
+    };
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+    Some((adapter, device, queue))
+}
+
+#[test]
+fn drawing_into_a_hosts_texture_puts_the_scene_there_and_reads_nothing_back() {
+    let Some((adapter, device, queue)) = host_device() else {
+        return;
+    };
+    // The host's format is RGBA, not the BGRA of the renderer's own frames.
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut renderer = Renderer::with_device(&adapter, device.clone(), queue.clone(), format);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("host"),
+        size: wgpu::Extent3d {
+            width: W,
+            height: H,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let scene = Scene {
+        opaque: vec![
+            Instance::aabb(Vec3::new(-6.0, 0.0, -2.0), Vec3::new(4.0, 4.0, 4.0), RED),
+            Instance::aabb(Vec3::new(2.0, 0.0, -2.0), Vec3::new(4.0, 4.0, 4.0), BLUE),
+        ],
+        translucent: vec![],
+    };
+    let camera = Camera {
+        target: Vec3::new(0.0, 2.0, 0.0),
+        yaw: 0.0,
+        pitch: 0.1,
+        distance: 22.0,
+    };
+    renderer.set_scene(&scene);
+    renderer
+        .draw_into(&target.create_view(&Default::default()), &camera, 7.0, W, H)
+        .unwrap();
+    assert!(matches!(
+        renderer.draw(&camera, 7.0, W, H),
+        Err(hata_render::RenderError::NoReadback)
+    ));
+
+    // Read the host's texture the host's way.
+    let row =
+        (W * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: (row * H) as u64,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width: W,
+            height: H,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let bytes = buffer.get_mapped_range(..).unwrap();
+    let rgba = |x: f32, y: f32| {
+        let i = (y as u32 * row + x as u32 * 4) as usize;
+        [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]
+    };
+    let (rx, ry) = camera
+        .project(Vec3::new(-4.0, 2.0, 2.0), W as f32, H as f32)
+        .unwrap();
+    let (bx, by) = camera
+        .project(Vec3::new(4.0, 2.0, 2.0), W as f32, H as f32)
+        .unwrap();
+    assert!(
+        reddish(rgba(rx, ry)),
+        "left box in the host's texture: {:?}",
+        rgba(rx, ry)
+    );
+    assert!(
+        bluish(rgba(bx, by)),
+        "right box in the host's texture: {:?}",
+        rgba(bx, by)
+    );
+}
