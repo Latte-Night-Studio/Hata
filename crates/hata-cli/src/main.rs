@@ -36,6 +36,7 @@ fn info(path: &str) -> Result<serde_json::Value> {
         "style": doc.style().id,
         "modules": doc.plan().len(),
         "top_modules": frames.iter().filter(|f| f.top).count(),
+        "houses": hata_gen::houses(doc.plan()).len(),
         "levels": levels,
         "commands": doc.history().len(),
     }))

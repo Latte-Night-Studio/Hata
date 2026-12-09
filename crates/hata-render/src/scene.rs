@@ -117,8 +117,11 @@ struct Look;
 impl Look {
     const BEAM: [f32; 4] = rgba(0xc29a62, 1.0);
     const BEAM_TOP: [f32; 4] = rgba(0xd9b47c, 1.0);
-    const FILL: [f32; 4] = rgba(0xf3e9d6, 0.10);
-    const FILL_TOP: [f32; 4] = rgba(0xf3e9d6, 0.16);
+    /// See-through fills, one per house in turn, so the houses processing made can be told
+    /// apart; the top module of a stack is a little more opaque.
+    const HOUSE_FILLS: [u32; 6] = [0xf3e9d6, 0xd6e8f3, 0xe3f3d6, 0xf3d6e6, 0xeedcc0, 0xd9d6f3];
+    const FILL_ALPHA: f32 = 0.12;
+    const FILL_TOP_ALPHA: f32 = 0.18;
     const ROOF_BEAM: [f32; 4] = rgba(0x9b3f2c, 1.0);
     const ROOF_PLANE: [f32; 4] = rgba(0xd0603f, 0.30);
     const GHOST_BUILD_BEAM: [f32; 4] = rgba(0x58e0b0, 0.85);
@@ -237,11 +240,15 @@ pub fn frame_scene(
     );
     for frame in frames {
         let min = style.origin(frame.cell);
-        let (beam, fill) = if frame.top {
-            (Look::BEAM_TOP, Look::FILL_TOP)
+        let (beam, alpha) = if frame.top {
+            (Look::BEAM_TOP, Look::FILL_TOP_ALPHA)
         } else {
-            (Look::BEAM, Look::FILL)
+            (Look::BEAM, Look::FILL_ALPHA)
         };
+        let fill = rgba(
+            Look::HOUSE_FILLS[frame.house % Look::HOUSE_FILLS.len()],
+            alpha,
+        );
         edges(&mut scene.opaque, min, size, Look::BEAM_WIDTH, linear(beam));
         scene.translucent.push(Instance::aabb(
             min + inset,

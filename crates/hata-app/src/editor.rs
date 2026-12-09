@@ -617,6 +617,7 @@ impl Editor {
     fn status(&self) -> impl IntoElement {
         let frames = hata_gen::measure(self.doc.plan());
         let tops = frames.iter().filter(|f| f.top).count();
+        let houses = frames.iter().map(|f| f.house + 1).max().unwrap_or(0);
         let levels = self.doc.plan().iter().map(|c| c.y + 1).max().unwrap_or(0);
         let unsaved = if self.doc_revision != self.saved {
             " · не збережено"
@@ -629,7 +630,7 @@ impl Editor {
             .map(|r| r.adapter().to_owned())
             .unwrap_or_default();
         let left = format!(
-            "Модулів {} (верхніх {tops}) · рівнів {levels} · кадр {:.1} мс{unsaved}",
+            "Будинків {houses} · модулів {} (верхніх {tops}) · рівнів {levels} · кадр {:.1} мс{unsaved}",
             self.doc.plan().len(),
             self.render_ms
         );

@@ -1,7 +1,11 @@
 //! The generator: frame → processing → building (`CONCEPT.md`, «Конвеєр»).
 //!
-//! Only the first step of processing exists yet: which modules end a stack and so carry the
-//! roof, and which way that roof's ridge runs.
+//! Processing so far: which modules end a stack and so carry the roof, which way that roof's
+//! ridge runs ([`measure`]), and which modules make one house and how it measures ([`houses`]).
+
+mod houses;
+
+pub use houses::{House, SIDES, house_of, houses};
 
 use hata_core::{Cell, Plan};
 
@@ -20,6 +24,8 @@ pub struct ModuleFrame {
     pub top: bool,
     /// The ridge of its roof, meaningful when `top`.
     pub ridge: Axis,
+    /// The index of its house in [`houses`].
+    pub house: usize,
 }
 
 /// Measure every module of the plan, in the plan's order.
@@ -27,6 +33,7 @@ pub struct ModuleFrame {
 /// Rule R-RIDGE-ROW: a top module's ridge runs along the row of top modules it belongs to: the
 /// axis with more top neighbours on the same level; X when they are equal (a lone module).
 pub fn measure(plan: &Plan) -> Vec<ModuleFrame> {
+    let index = house_of(&houses(plan));
     let top_at = |c: Cell| plan.is_top(c);
     plan.iter()
         .map(|cell| {
@@ -45,7 +52,13 @@ pub fn measure(plan: &Plan) -> Vec<ModuleFrame> {
             } else {
                 Axis::X
             };
-            ModuleFrame { cell, top, ridge }
+            let house = index[&cell];
+            ModuleFrame {
+                cell,
+                top,
+                ridge,
+                house,
+            }
         })
         .collect()
 }
