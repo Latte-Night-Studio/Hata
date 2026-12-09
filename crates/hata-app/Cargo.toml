@@ -1,0 +1,27 @@
+[package]
+name = "hata-app"
+description = "Hata editor: the brush places modules, the 3D view shows the frame (GPUI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "hata"
+path = "src/main.rs"
+
+[dependencies]
+hata-core.workspace = true
+hata-gen.workspace = true
+hata-render.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+image.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+glam.workspace = true
+
+[lints]
+workspace = true

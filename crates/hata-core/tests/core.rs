@@ -1,0 +1,270 @@
+//! The model's contract: commands apply whole or not at all, the journal replays to the same
+//! plan, a stroke keeps to its level, and picking finds the module or ground under a ray.
+
+use glam::Vec3;
+use hata_core::style::MEDIEVAL;
+use hata_core::{
+    Cell, Command, CommandError, Document, Face, Hit, Plan, Project, ProjectError, Ray, Stroke,
+    Tool, pick, pick_at_level, plane_cell,
+};
+
+fn c(x: i32, y: i32, z: i32) -> Cell {
+    Cell::new(x, y, z)
+}
+
+fn build(cells: &[Cell]) -> Command {
+    Command::Build {
+        cells: cells.to_vec(),
+    }
+}
+
+fn erase(cells: &[Cell]) -> Command {
+    Command::Erase {
+        cells: cells.to_vec(),
+    }
+}
+
+fn cells(plan: &Plan) -> Vec<Cell> {
+    plan.iter().collect()
+}
+
+#[test]
+fn a_hand_written_project_file_replays_to_the_plan_it_describes() {
+    let text = include_str!("data/two-modules.hata.json");
+    let project = Project::from_json(text).unwrap();
+    let doc = Document::from_project(&project).unwrap();
+    // Built (0,0,0) and (1,0,0), then (0,1,0) on top, then erased (1,0,0).
+    assert_eq!(cells(doc.plan()), vec![c(0, 0, 0), c(0, 1, 0)]);
+    assert_eq!(doc.history().len(), 3);
+}
+
+#[test]
+fn a_saved_document_replays_to_the_same_plan() {
+    let mut doc = Document::new(&MEDIEVAL);
+    doc.execute(build(&[c(0, 0, 0), c(1, 0, 0), c(2, 0, 0)]))
+        .unwrap();
+    doc.execute(build(&[c(1, 1, 0)])).unwrap();
+    doc.execute(erase(&[c(2, 0, 0)])).unwrap();
+    doc.execute(build(&[c(-3, 0, 5)])).unwrap();
+    doc.undo();
+    let text = doc.to_project().to_json();
+    let again = Document::from_project(&Project::from_json(&text).unwrap()).unwrap();
+    assert_eq!(again.plan(), doc.plan());
+    assert_eq!(
+        cells(again.plan()),
+        vec![c(0, 0, 0), c(1, 0, 0), c(1, 1, 0)]
+    );
+    // The undone command is not part of the project.
+    assert_eq!(again.history().len(), 3);
+}
+
+#[test]
+fn undo_and_redo_walk_the_journal_both_ways() {
+    let mut doc = Document::new(&MEDIEVAL);
+    doc.execute(build(&[c(0, 0, 0)])).unwrap();
+    doc.execute(build(&[c(0, 1, 0)])).unwrap();
+    let full = doc.plan().clone();
+    assert!(doc.undo());
+    assert_eq!(cells(doc.plan()), vec![c(0, 0, 0)]);
+    assert!(doc.undo());
+    assert!(doc.plan().is_empty());
+    assert!(!doc.undo());
+    assert!(doc.redo());
+    assert!(doc.redo());
+    assert!(!doc.redo());
+    assert_eq!(doc.plan(), &full);
+    // A new command drops what was undone.
+    doc.undo();
+    doc.execute(build(&[c(5, 0, 5)])).unwrap();
+    assert!(!doc.can_redo());
+}
+
+#[test]
+fn a_refused_command_names_its_reason_and_changes_nothing() {
+    let mut doc = Document::new(&MEDIEVAL);
+    doc.execute(build(&[c(0, 0, 0)])).unwrap();
+    let before = doc.plan().clone();
+    let cases = [
+        (build(&[]), CommandError::Empty),
+        (
+            build(&[c(1, 0, 0), c(1, 0, 0)]),
+            CommandError::Repeated(c(1, 0, 0)),
+        ),
+        (
+            build(&[c(1, 0, 0), c(0, 0, 0)]),
+            CommandError::Occupied(c(0, 0, 0)),
+        ),
+        (
+            erase(&[c(0, 0, 0), c(9, 0, 9)]),
+            CommandError::Missing(c(9, 0, 9)),
+        ),
+        (build(&[c(0, -1, 0)]), CommandError::Level(c(0, -1, 0))),
+        (
+            build(&[c(0, MEDIEVAL.max_level + 1, 0)]),
+            CommandError::Level(c(0, MEDIEVAL.max_level + 1, 0)),
+        ),
+    ];
+    for (command, reason) in cases {
+        assert_eq!(doc.execute(command.clone()), Err(reason), "{command:?}");
+        assert_eq!(doc.plan(), &before, "{command:?} changed the plan");
+    }
+    assert_eq!(doc.history().len(), 1);
+}
+
+#[test]
+fn a_project_from_a_newer_or_foreign_format_is_refused_by_name() {
+    let newer =
+        r#"{"format":"hata.project","version":2,"style":"medieval","journal":[],"layers":[]}"#;
+    assert!(matches!(
+        Project::from_json(newer),
+        Err(ProjectError::Version(2))
+    ));
+    let foreign = r#"{"format":"something","version":1}"#;
+    assert!(
+        matches!(Project::from_json(foreign), Err(ProjectError::Format(f)) if f == "something")
+    );
+    let style = Project::new("desert", vec![]);
+    assert!(matches!(Document::from_project(&style), Err(ProjectError::Style(s)) if s == "desert"));
+    let broken = Project::new("medieval", vec![build(&[c(0, 0, 0)]), build(&[c(0, 0, 0)])]);
+    assert!(matches!(
+        Document::from_project(&broken),
+        Err(ProjectError::Command {
+            index: 1,
+            error: CommandError::Occupied(_)
+        })
+    ));
+}
+
+/// A ray straight down onto the block column (x, z).
+fn down(x: f32, z: f32) -> Ray {
+    Ray {
+        origin: Vec3::new(x, 100.0, z),
+        dir: Vec3::new(0.0, -1.0, 0.0),
+    }
+}
+
+#[test]
+fn picking_finds_the_ground_cell_under_the_ray_on_both_sides_of_zero() {
+    let plan = Plan::default();
+    // A module is 7 blocks wide: x = 10.5 is in module column 1, x = -0.5 in column -1.
+    let Some(Hit::Ground { cell, .. }) = pick(&plan, &MEDIEVAL, down(10.5, 3.5)) else {
+        panic!("expected ground")
+    };
+    assert_eq!(cell, c(1, 0, 0));
+    let Some(Hit::Ground { cell, .. }) = pick(&plan, &MEDIEVAL, down(-0.5, -7.5)) else {
+        panic!("expected ground")
+    };
+    assert_eq!(cell, c(-1, 0, -2));
+}
+
+#[test]
+fn picking_finds_the_face_the_ray_enters_and_building_goes_against_it() {
+    let plan: Plan = [c(0, 0, 0), c(0, 1, 0)].into_iter().collect();
+    // From above: the top of the stack, level 1; a new module goes on level 2.
+    let hit = pick(&plan, &MEDIEVAL, down(3.5, 3.5)).unwrap();
+    assert!(matches!(hit, Hit::Module { cell, face: Face::PosY, .. } if cell == c(0, 1, 0)));
+    assert_eq!(hit.build_target(), Some(c(0, 2, 0)));
+    // From the +X side at the height of level 0: the module beside it is (1, 0, 0).
+    let side = Ray {
+        origin: Vec3::new(50.0, 3.0, 3.5),
+        dir: Vec3::new(-1.0, 0.0, 0.0),
+    };
+    let hit = pick(&plan, &MEDIEVAL, side).unwrap();
+    assert!(matches!(hit, Hit::Module { cell, face: Face::PosX, .. } if cell == c(0, 0, 0)));
+    assert_eq!(hit.build_target(), Some(c(1, 0, 0)));
+    // From below the ground nothing is built under level 0.
+    let up = Ray {
+        origin: Vec3::new(3.5, -5.0, 3.5),
+        dir: Vec3::new(0.0, 1.0, 0.0),
+    };
+    let hit = pick(&plan, &MEDIEVAL, up).unwrap();
+    assert!(matches!(
+        hit,
+        Hit::Module {
+            face: Face::NegY,
+            ..
+        }
+    ));
+    assert_eq!(hit.build_target(), None);
+}
+
+#[test]
+fn a_drag_keeps_to_its_level_and_builds_only_on_support() {
+    let plan: Plan = [c(0, 0, 0), c(1, 0, 0)].into_iter().collect();
+    // Press on the roof of (0,0,0): the stroke builds on level 1.
+    let hit = pick(&plan, &MEDIEVAL, down(3.5, 3.5)).unwrap();
+    let mut stroke = Stroke::begin(Tool::Build, &plan, &MEDIEVAL, hit).unwrap();
+    assert_eq!(stroke.level(), 1);
+    assert_eq!(
+        stroke.drag_to(&plan, c(1, 1, 0)),
+        1,
+        "on (1,0,0): supported"
+    );
+    assert_eq!(
+        stroke.drag_to(&plan, c(2, 1, 0)),
+        0,
+        "over bare ground: not supported"
+    );
+    assert_eq!(
+        stroke.drag_to(&plan, c(2, 0, 0)),
+        0,
+        "another level: ignored"
+    );
+    assert_eq!(stroke.cells(), &[c(0, 1, 0), c(1, 1, 0)]);
+    let after = stroke.preview(&plan);
+    assert!(after.contains(c(1, 1, 0)) && !after.contains(c(2, 1, 0)));
+    assert_eq!(stroke.command(), build(&[c(0, 1, 0), c(1, 1, 0)]));
+}
+
+#[test]
+fn a_fast_drag_fills_the_cells_it_jumped_over() {
+    let plan = Plan::default();
+    let hit = pick(&plan, &MEDIEVAL, down(3.5, 3.5)).unwrap();
+    let mut stroke = Stroke::begin(Tool::Build, &plan, &MEDIEVAL, hit).unwrap();
+    assert_eq!(stroke.drag_to(&plan, c(4, 0, 0)), 4);
+    assert_eq!(stroke.drag_to(&plan, c(4, 0, 2)), 2);
+    let expected = [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (4, 1), (4, 2)];
+    let expected: Vec<Cell> = expected.iter().map(|&(x, z)| c(x, 0, z)).collect();
+    assert_eq!(stroke.cells(), expected.as_slice());
+}
+
+#[test]
+fn an_erasing_drag_takes_only_its_own_level() {
+    let plan: Plan = [c(0, 0, 0), c(1, 0, 0), c(0, 1, 0)].into_iter().collect();
+    let ray = Ray {
+        origin: Vec3::new(3.5, 3.0, -30.0),
+        dir: Vec3::new(0.0, 0.0, 1.0),
+    };
+    let hit = pick(&plan, &MEDIEVAL, ray).unwrap();
+    let mut stroke = Stroke::begin(Tool::Erase, &plan, &MEDIEVAL, hit).unwrap();
+    assert_eq!(stroke.level(), 0);
+    assert_eq!(stroke.drag_to(&plan, c(0, 1, 0)), 0);
+    assert_eq!(stroke.drag_to(&plan, c(1, 0, 0)), 1);
+    assert_eq!(stroke.command(), erase(&[c(0, 0, 0), c(1, 0, 0)]));
+    // A press on bare ground erases nothing.
+    let ground = pick(&plan, &MEDIEVAL, down(30.5, 30.5)).unwrap();
+    assert_eq!(Stroke::begin(Tool::Erase, &plan, &MEDIEVAL, ground), None);
+}
+
+#[test]
+fn the_floor_plane_of_a_level_and_the_modules_of_a_level_are_found_by_the_ray() {
+    let plan: Plan = [c(0, 0, 0), c(0, 1, 0)].into_iter().collect();
+    // Level 1's floor is at y = 7.
+    let ray = Ray {
+        origin: Vec3::new(10.0, 17.0, 3.5),
+        dir: Vec3::new(0.0, -1.0, 0.0),
+    };
+    assert_eq!(plane_cell(&MEDIEVAL, ray, 1), Some(c(1, 1, 0)));
+    assert_eq!(
+        plane_cell(&MEDIEVAL, ray, 3),
+        None,
+        "the plane is behind the ray"
+    );
+    let ray = Ray {
+        origin: Vec3::new(3.5, 50.0, 3.5),
+        dir: Vec3::new(0.0, -1.0, 0.0),
+    };
+    assert_eq!(pick_at_level(&plan, &MEDIEVAL, ray, 0), Some(c(0, 0, 0)));
+    assert_eq!(pick_at_level(&plan, &MEDIEVAL, ray, 1), Some(c(0, 1, 0)));
+    assert_eq!(pick_at_level(&plan, &MEDIEVAL, ray, 2), None);
+}

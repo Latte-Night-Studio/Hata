@@ -1,0 +1,20 @@
+[package]
+name = "hata-render"
+description = "Hata 3D view: the scene of a frame, an orbit camera and an offscreen wgpu renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hata-core.workspace = true
+hata-gen.workspace = true
+glam.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+
+[dev-dependencies]
+naga = { version = "31", features = ["wgsl-in"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["old"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Latte-Night-Studio/Hata"
+
+[workspace.dependencies]
+hata-core = { path = "crates/hata-core" }
+hata-gen = { path = "crates/hata-gen" }
+hata-render = { path = "crates/hata-render" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+glam = "0.30"
+pollster = "0.4"
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+# The same wgpu as gpui's renderer, with the same features on Linux, so it is built once.
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "gles", "metal", "wgsl", "dx12"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"

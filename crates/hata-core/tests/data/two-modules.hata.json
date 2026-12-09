@@ -1,0 +1,10 @@
+{
+  "format": "hata.project",
+  "version": 1,
+  "style": "medieval",
+  "journal": [
+    { "op": "build", "cells": [[0, 0, 0], [1, 0, 0]] },
+    { "op": "build", "cells": [[0, 1, 0]] },
+    { "op": "erase", "cells": [[1, 0, 0]] }
+  ]
+}
