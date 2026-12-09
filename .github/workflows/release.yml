@@ -1,0 +1,103 @@
+# A tag v<version> publishes a release that every Hata copy can install (docs/updates.md):
+# the editor for Linux and Windows, and hata-manifest.json describing both.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        name: The tag matches the version in Cargo.toml
+        run: echo "version=$(scripts/check-version.sh "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+            exe: hata
+          - os: windows-latest
+            name: windows-x86_64
+            exe: hata.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p hata-app
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          cd target/release && zip -9 "../../dist/hata-${{ needs.version.outputs.version }}-${{ matrix.name }}.zip" ${{ matrix.exe }}
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path target/release/${{ matrix.exe }} -DestinationPath "dist/hata-${{ needs.version.outputs.version }}-${{ matrix.name }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*.zip
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Manifest (sizes and digests computed from the files themselves)
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          case "$VERSION" in
+            *-alpha*) channel=alpha ;;
+            *-beta*) channel=beta ;;
+            *-*) channel=preview ;;
+            *) channel=stable ;;
+          esac
+          notes=$(git tag -l --format='%(contents:subject)' "$GITHUB_REF_NAME")
+          cargo run --release -p hata-cli -- release-manifest "$VERSION" "$channel" \
+            "editor:x86_64-unknown-linux-gnu,linux-x86_64:dist/hata-$VERSION-linux-x86_64.zip:hata" \
+            "editor:x86_64-pc-windows-msvc,x86_64-pc-windows-gnu,windows-x86_64:dist/hata-$VERSION-windows-x86_64.zip:hata.exe" \
+            --notes "$notes" > dist/hata-manifest.json
+          cat dist/hata-manifest.json
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          prerelease=""
+          case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" $prerelease --title "Hata $VERSION" --generate-notes dist/*
