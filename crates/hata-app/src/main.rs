@@ -1,4 +1,6 @@
-//! `hata [project.json] [--bench FRAMES [--blocks N]]`: the editor. Without a path it starts
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+//! `hata [project.json] [--bench FRAMES [--blocks N]] [--here]`: the editor. Without a path it starts
 //! empty and saves to `hata-project.json` in the current folder. `--bench` times frames while
 //! the camera turns, prints JSON and quits (`--blocks N` shows a field of N cubes instead).
 
@@ -8,6 +10,7 @@ use std::path::PathBuf;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use gpui_platform::application;
+use hata_update::launch::{self, Decision};
 
 use editor::Editor;
 
@@ -47,6 +50,7 @@ fn parse_args(
         match arg.as_str() {
             "--bench" => frames = Some(number("--bench")?),
             "--blocks" => blocks = Some(number("--blocks")?),
+            launch::HERE_FLAG => {}
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             _ if path.is_none() => path = Some(PathBuf::from(arg)),
             _ => return Err(format!("unexpected argument {arg:?}")),
@@ -57,6 +61,14 @@ fn parse_args(
 }
 
 fn main() {
+    // Every copy is a launcher: an older or downloaded copy starts the version chosen as
+    // current, if it is another one and whole on disk (docs/updates.md).
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let version = semver::Version::parse(hata_update::VERSION).expect("Cargo.toml holds semver");
+    if let Decision::Forward(program) = launch::decide_for_this_process(&version, &raw) {
+        let args: Vec<String> = raw.into_iter().filter(|a| a != launch::HERE_FLAG).collect();
+        std::process::exit(launch::forward(&program, &args));
+    }
     let (path, bench) = match parse_args(std::env::args().skip(1)) {
         Ok(parsed) => parsed,
         Err(e) => {

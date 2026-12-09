@@ -108,6 +108,11 @@ impl Store {
         Ok(Store { root })
     }
 
+    /// The store at `root` if one was ever made there; nothing is created.
+    pub fn existing(root: PathBuf) -> Option<Self> {
+        root.join(VERSIONS).is_dir().then_some(Store { root })
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

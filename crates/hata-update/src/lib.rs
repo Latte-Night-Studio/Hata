@@ -5,8 +5,10 @@
 //! - [`github`]: listing releases and downloading their files, with a token.
 //! - [`store`]: versions installed side by side, the current one, reconciled with the disk.
 //! - [`Updater`]: the three together.
+//! - [`launch`]: every copy hands the start over to the current version.
 
 pub mod github;
+pub mod launch;
 pub mod manifest;
 pub mod platform;
 pub mod store;

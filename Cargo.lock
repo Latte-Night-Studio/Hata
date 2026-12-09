@@ -2480,7 +2480,7 @@ dependencies = [
 
 [[package]]
 name = "hata-app"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "glam",
@@ -2489,24 +2489,29 @@ dependencies = [
  "hata-core",
  "hata-gen",
  "hata-render",
+ "hata-update",
  "image",
+ "semver",
 ]
 
 [[package]]
 name = "hata-cli"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "hata-core",
  "hata-gen",
  "hata-render",
+ "hata-update",
  "image",
+ "semver",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
 name = "hata-core"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "glam",
  "serde",
@@ -2515,14 +2520,14 @@ dependencies = [
 
 [[package]]
 name = "hata-gen"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "hata-core",
 ]
 
 [[package]]
 name = "hata-render"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "glam",
  "hata-core",
@@ -2534,7 +2539,7 @@ dependencies = [
 
 [[package]]
 name = "hata-update"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "dirs 7.0.0",
  "semver",

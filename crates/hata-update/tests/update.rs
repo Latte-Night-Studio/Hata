@@ -451,3 +451,53 @@ fn the_archive_is_found_by_the_name_the_manifest_gives_whatever_it_is() {
     let record = &w.updater.store.installed()[0].record;
     assert_eq!(record.asset, "editor build #7 (any name).bin");
 }
+
+#[test]
+fn a_copy_hands_the_start_to_the_current_version_and_only_then() {
+    use hata_update::launch::{Decision, decide};
+    let w = world(
+        "launch",
+        vec![Planted::new("0.1.0-alpha.1"), Planted::new("0.1.0-alpha.2")],
+    );
+    let store = &w.updater.store;
+    let (old, new) = (v("0.1.0-alpha.1"), v("0.1.0-alpha.2"));
+    let elsewhere = std::path::Path::new("/somewhere/downloaded/hata");
+    // Nothing current yet: run here.
+    assert_eq!(
+        decide(Some(store), &old, elsewhere, false, false),
+        Decision::Here
+    );
+    w.updater.install(&old).unwrap();
+    w.updater.install(&new).unwrap();
+    store.set_current(&new).unwrap();
+    let new_run = store.run_path(&new).unwrap();
+    // An old copy forwards to the current one.
+    assert_eq!(
+        decide(Some(store), &old, elsewhere, false, false),
+        Decision::Forward(new_run.clone())
+    );
+    // Not when it was itself forwarded, told to stay, is the current version, or is that program.
+    assert_eq!(
+        decide(Some(store), &old, elsewhere, true, false),
+        Decision::Here
+    );
+    assert_eq!(
+        decide(Some(store), &old, elsewhere, false, true),
+        Decision::Here
+    );
+    assert_eq!(
+        decide(Some(store), &new, elsewhere, false, false),
+        Decision::Here
+    );
+    assert_eq!(
+        decide(Some(store), &old, &new_run, false, false),
+        Decision::Here
+    );
+    // A current version whose files are gone is not forwarded to.
+    std::fs::remove_dir_all(store.dir(&new)).unwrap();
+    assert_eq!(
+        decide(Some(store), &old, elsewhere, false, false),
+        Decision::Here
+    );
+    assert_eq!(decide(None, &old, elsewhere, false, false), Decision::Here);
+}
