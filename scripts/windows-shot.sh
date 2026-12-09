@@ -5,17 +5,22 @@
 #
 #   scripts/windows-shot.sh <ssh-host> <user> <out.png> [project.json] [seconds]
 #
-# Uses target/x86_64-pc-windows-gnu/debug/hata.exe (cross-build it first). The task, the
-# editor and the copied files are removed afterwards.
+# Uses target/x86_64-pc-windows-gnu/debug/hata.exe, or $HATA_EXE (cross-build it first).
+# Arguments after the project go to the program (e.g. --bench 300); its output is printed.
+# The task, the program and the copied files are removed afterwards.
 set -eu
 host=$1 user=$2 out=$3 project=${4:-} wait_s=${5:-8}
+shift 3; [ $# -gt 0 ] && shift; [ $# -gt 0 ] && shift
+extra="$*"
 root=$(cd "$(dirname "$0")/.." && pwd)
-exe="$root/target/x86_64-pc-windows-gnu/debug/hata.exe"
+exe="${HATA_EXE:-$root/target/x86_64-pc-windows-gnu/debug/hata.exe}"
 [ -f "$exe" ] || { echo "build $exe first" >&2; exit 1; }
 ssh "$host" 'New-Item -ItemType Directory -Force hata-run | Out-Null; Remove-Item hata-run\* -ErrorAction SilentlyContinue' >/dev/null
 scp -q "$exe" "$host:hata-run/hata.exe"
-arg=""
-if [ -n "$project" ]; then scp -q "$project" "$host:hata-run/project.json"; arg="project.json"; fi
+arg="$extra"
+if [ -n "$project" ]; then scp -q "$project" "$host:hata-run/project.json"; arg="project.json $extra"; fi
+args_ps=""
+[ -n "$arg" ] && args_ps="-ArgumentList \"$arg\""
 ps1=$(mktemp)
 cat > "$ps1" <<PS1
 \$ErrorActionPreference = "Stop"
@@ -23,7 +28,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Name U -Namespace W -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
 [W.U]::SetProcessDPIAware() | Out-Null
 Set-Location \$PSScriptRoot
-\$p = Start-Process -FilePath .\hata.exe -ArgumentList "$arg" -PassThru -RedirectStandardError stderr.txt
+\$p = Start-Process -FilePath .\hata.exe $args_ps -PassThru -RedirectStandardError stderr.txt -RedirectStandardOutput stdout.txt
 Start-Sleep -Seconds $wait_s
 \$b = [System.Windows.Forms.SystemInformation]::VirtualScreen
 \$bmp = New-Object System.Drawing.Bitmap \$b.Width, \$b.Height
@@ -42,6 +47,7 @@ ssh "$host" "
   \$t = 0; while (-not (Test-Path hata-run\\done.txt) -and \$t -lt $((wait_s + 30))) { Start-Sleep 1; \$t++ }
   schtasks /Delete /F /TN HataShot | Out-Null
   if (Test-Path hata-run\\done.txt) { Get-Content hata-run\\done.txt } else { 'no shot: the task did not finish' }
+  if ((Test-Path hata-run\\stdout.txt) -and (Get-Item hata-run\\stdout.txt).Length -gt 0) { Get-Content hata-run\\stdout.txt }
   if ((Test-Path hata-run\\stderr.txt) -and (Get-Item hata-run\\stderr.txt).Length -gt 0) { 'stderr:'; Get-Content hata-run\\stderr.txt -Tail 20 }
 "
 scp -q "$host:hata-run/shot.png" "$out" && echo "shot: $out"
