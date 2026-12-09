@@ -1,0 +1,21 @@
+# Spike (not part of the workspace): Hata's frame view inside WGPUI, drawn by hata-render's own
+# sources straight into a WgpuSurface on WGPUI's wgpu device. See README.md here.
+[package]
+name = "hata-spike-wgpui"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+wgpui = "0.4.1"
+wgpu = "30"
+glam = "0.30"
+pollster = "0.4"
+hata-core = { path = "../../crates/hata-core" }
+hata-gen = { path = "../../crates/hata-gen" }
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
