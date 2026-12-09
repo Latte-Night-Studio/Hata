@@ -4,7 +4,11 @@
 //! hata-cli info <project.json>
 //! hata-cli render <project.json> <out.png> [--size WxH] [--yaw DEG] [--pitch DEG]
 //! hata-cli bench [--blocks N] [--size WxH] [--frames N]
+//! hata-cli update list | installed | install <VERSION> [--use] | use <VERSION> | token
+//! hata-cli release-manifest <VERSION> <CHANNEL> <ID>:<PLATFORMS,…>:<FILE>:<RUN>…
 //! ```
+
+mod update;
 
 use std::time::Instant;
 
@@ -153,7 +157,9 @@ fn run(args: &[String]) -> Result<serde_json::Value> {
         [cmd, path] if cmd == "info" => info(path),
         [cmd, path, out, rest @ ..] if cmd == "render" => render(path, out, rest),
         [cmd, rest @ ..] if cmd == "bench" => bench(rest),
-        _ => bail!("{USAGE}"),
+        [cmd, rest @ ..] if cmd == "update" => update::update(rest),
+        [cmd, rest @ ..] if cmd == "release-manifest" => update::release_manifest(rest),
+        _ => bail!("{USAGE}{}", update::USAGE),
     }
 }
 
