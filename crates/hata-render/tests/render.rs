@@ -201,13 +201,27 @@ fn host_device() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     Some((adapter, device, queue))
 }
 
-#[test]
-fn drawing_into_a_hosts_texture_puts_the_scene_there_and_reads_nothing_back() {
-    let Some((adapter, device, queue)) = host_device() else {
-        return;
+fn two_boxes() -> (Scene, Camera) {
+    let scene = Scene {
+        opaque: vec![
+            Instance::aabb(Vec3::new(-6.0, 0.0, -2.0), Vec3::new(4.0, 4.0, 4.0), RED),
+            Instance::aabb(Vec3::new(2.0, 0.0, -2.0), Vec3::new(4.0, 4.0, 4.0), BLUE),
+        ],
+        translucent: vec![],
     };
-    // The host's format is RGBA, not the BGRA of the renderer's own frames.
-    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let camera = Camera {
+        target: Vec3::new(0.0, 2.0, 0.0),
+        yaw: 0.0,
+        pitch: 0.1,
+        distance: 22.0,
+    };
+    (scene, camera)
+}
+
+/// Draw the two boxes into a host texture of `format` and read it back the host's way:
+/// RGBA bytes, `W`×`H`, rows tight.
+fn draw_in_host(format: wgpu::TextureFormat) -> Option<Vec<u8>> {
+    let (adapter, device, queue) = host_device()?;
     let mut renderer = Renderer::with_device(&adapter, device.clone(), queue.clone(), format);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("host"),
@@ -224,19 +238,7 @@ fn drawing_into_a_hosts_texture_puts_the_scene_there_and_reads_nothing_back() {
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    let scene = Scene {
-        opaque: vec![
-            Instance::aabb(Vec3::new(-6.0, 0.0, -2.0), Vec3::new(4.0, 4.0, 4.0), RED),
-            Instance::aabb(Vec3::new(2.0, 0.0, -2.0), Vec3::new(4.0, 4.0, 4.0), BLUE),
-        ],
-        translucent: vec![],
-    };
-    let camera = Camera {
-        target: Vec3::new(0.0, 2.0, 0.0),
-        yaw: 0.0,
-        pitch: 0.1,
-        distance: 22.0,
-    };
+    let (scene, camera) = two_boxes();
     renderer.set_scene(&scene);
     renderer
         .draw_into(&target.create_view(&Default::default()), &camera, 7.0, W, H)
@@ -245,10 +247,8 @@ fn drawing_into_a_hosts_texture_puts_the_scene_there_and_reads_nothing_back() {
         renderer.draw(&camera, 7.0, W, H),
         Err(hata_render::RenderError::NoReadback)
     ));
-
-    // Read the host's texture the host's way.
-    let row =
-        (W * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let row = (W * 4).div_ceil(align) * align;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: (row * H) as u64,
@@ -275,11 +275,27 @@ fn drawing_into_a_hosts_texture_puts_the_scene_there_and_reads_nothing_back() {
     queue.submit([encoder.finish()]);
     buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    let bytes = buffer.get_mapped_range(..).unwrap();
-    let rgba = |x: f32, y: f32| {
-        let i = (y as u32 * row + x as u32 * 4) as usize;
-        [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]
+    let mapped = buffer.get_mapped_range(..).unwrap();
+    Some(
+        mapped
+            .chunks_exact(row as usize)
+            .flat_map(|line| line[..(W * 4) as usize].to_vec())
+            .collect(),
+    )
+}
+
+fn at(rgba: &[u8], x: f32, y: f32) -> [u8; 4] {
+    let i = ((y as u32 * W + x as u32) * 4) as usize;
+    [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+}
+
+#[test]
+fn drawing_into_a_hosts_texture_puts_the_scene_there_and_reads_nothing_back() {
+    // The host's format is RGBA, not the BGRA of the renderer's own frames.
+    let Some(rgba) = draw_in_host(wgpu::TextureFormat::Rgba8UnormSrgb) else {
+        return;
     };
+    let (_, camera) = two_boxes();
     let (rx, ry) = camera
         .project(Vec3::new(-4.0, 2.0, 2.0), W as f32, H as f32)
         .unwrap();
@@ -287,13 +303,47 @@ fn drawing_into_a_hosts_texture_puts_the_scene_there_and_reads_nothing_back() {
         .project(Vec3::new(4.0, 2.0, 2.0), W as f32, H as f32)
         .unwrap();
     assert!(
-        reddish(rgba(rx, ry)),
+        reddish(at(&rgba, rx, ry)),
         "left box in the host's texture: {:?}",
-        rgba(rx, ry)
+        at(&rgba, rx, ry)
     );
     assert!(
-        bluish(rgba(bx, by)),
+        bluish(at(&rgba, bx, by)),
         "right box in the host's texture: {:?}",
-        rgba(bx, by)
+        at(&rgba, bx, by)
     );
+}
+
+#[test]
+fn a_host_texture_that_stores_bytes_as_given_shows_the_same_colours_as_an_srgb_one() {
+    // WGPUI composites its textures as stored bytes; the renderer must then encode itself.
+    let Some(srgb) = draw_in_host(wgpu::TextureFormat::Rgba8UnormSrgb) else {
+        return;
+    };
+    let Some(raw) = draw_in_host(wgpu::TextureFormat::Rgba8Unorm) else {
+        return;
+    };
+    let (_, camera) = two_boxes();
+    let (rx, ry) = camera
+        .project(Vec3::new(-4.0, 2.0, 2.0), W as f32, H as f32)
+        .unwrap();
+    let points = [
+        (rx, ry),
+        (W as f32 / 2.0, 2.0),
+        (W as f32 / 2.0, H as f32 - 3.0),
+        (5.0, 5.0),
+    ];
+    for (x, y) in points {
+        let (a, b) = (at(&srgb, x, y), at(&raw, x, y));
+        let off = a
+            .iter()
+            .zip(b)
+            .map(|(p, q)| (*p as i32 - q as i32).abs())
+            .max()
+            .unwrap();
+        assert!(
+            off <= 3,
+            "at ({x}, {y}): sRGB target {a:?}, plain target {b:?}"
+        );
+    }
 }

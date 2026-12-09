@@ -10,7 +10,24 @@ struct Globals {
     ground: vec4<f32>,
     // rgb: the sky, which distant things fade into.
     sky: vec4<f32>,
+    // x: 1 when the target stores what it is given (not an sRGB format), so the shader applies
+    // the sRGB curve itself; 0 when the target encodes on write.
+    output: vec4<f32>,
 };
+
+fn srgb_encode(linear: vec3<f32>) -> vec3<f32> {
+    let low = linear * 12.92;
+    let high = 1.055 * pow(linear, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(high, low, linear <= vec3<f32>(0.0031308));
+}
+
+// The colour as the target wants it.
+fn finish(color: vec4<f32>) -> vec4<f32> {
+    if g.output.x > 0.5 {
+        return vec4<f32>(srgb_encode(color.rgb), color.a);
+    }
+    return color;
+}
 
 @group(0) @binding(0) var<uniform> g: Globals;
 
@@ -78,7 +95,7 @@ fn fog(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn part_fs(in: PartOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(fog(lit(in.color.rgb, in.normal), in.world), in.color.a);
+    return finish(vec4<f32>(fog(lit(in.color.rgb, in.normal), in.world), in.color.a));
 }
 
 struct GroundOut {
@@ -118,5 +135,5 @@ fn ground_fs(in: GroundOut) -> @location(0) vec4<f32> {
     let modules = grid_line(in.world.xz, g.ground.w);
     var c = mix(grass, grass * 0.72, block * 0.6);
     c = mix(c, vec3<f32>(0.30, 0.36, 0.26), modules * 0.8);
-    return vec4<f32>(fog(c * (0.5 + 0.62 * max(g.sun.y, 0.0)), in.world), 1.0);
+    return finish(vec4<f32>(fog(c * (0.5 + 0.62 * max(g.sun.y, 0.0)), in.world), 1.0));
 }

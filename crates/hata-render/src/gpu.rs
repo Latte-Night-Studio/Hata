@@ -37,7 +37,7 @@ fn backend_order() -> Vec<wgpu::Backends> {
 }
 
 /// Bytes of the uniform block `Globals` in `scene.wgsl`.
-const GLOBALS_BYTES: usize = 16 * 4 + 4 * 16;
+const GLOBALS_BYTES: usize = 16 * 4 + 5 * 16;
 
 /// A rendered frame: BGRA bytes, rows top to bottom, sRGB.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -504,10 +504,39 @@ impl Renderer {
             .chain([eye.x, eye.y, eye.z, 1.0])
             .chain([sun.x, sun.y, sun.z, 0.0])
             .chain([camera.target.x, camera.target.z, ground, module_width])
-            .chain(sky);
+            .chain(sky)
+            .chain([
+                if self.encodes_in_shader() { 1.0 } else { 0.0 },
+                0.0,
+                0.0,
+                0.0,
+            ]);
         floats.for_each(|f| bytes.extend_from_slice(&f.to_le_bytes()));
         debug_assert_eq!(bytes.len(), GLOBALS_BYTES);
         self.queue.write_buffer(&self.globals, 0, &bytes);
+    }
+
+    /// Whether the target stores colours as given (not an sRGB format), so the shader applies
+    /// the sRGB curve itself. A host such as WGPUI composites its textures as stored bytes
+    /// into a non-sRGB swapchain; an sRGB texture there is decoded on sampling and comes out
+    /// too dark (seen in the WGPUI spike, 2026-12-10).
+    fn encodes_in_shader(&self) -> bool {
+        self.format == self.format.remove_srgb_suffix()
+    }
+
+    /// The clear colour, in the space the target stores.
+    fn clear_color(&self) -> wgpu::Color {
+        let sky = if self.encodes_in_shader() {
+            rgba(SKY, 1.0)
+        } else {
+            linear(rgba(SKY, 1.0))
+        };
+        wgpu::Color {
+            r: sky[0] as f64,
+            g: sky[1] as f64,
+            b: sky[2] as f64,
+            a: 1.0,
+        }
     }
 
     /// Make `scene` the one drawn from now on. The solid parts go to the GPU here, once, so a
@@ -563,13 +592,7 @@ impl Renderer {
         self.see_through = translucent;
 
         let targets = self.targets.as_ref().expect("made above");
-        let sky = linear(rgba(SKY, 1.0));
-        let clear = wgpu::Color {
-            r: sky[0] as f64,
-            g: sky[1] as f64,
-            b: sky[2] as f64,
-            a: 1.0,
-        };
+        let clear = self.clear_color();
         let (view, resolve_target) = match &targets.msaa {
             Some(msaa) => (msaa, Some(target)),
             None => (target, None),
