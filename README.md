@@ -26,6 +26,22 @@ cargo test --workspace
 На Linux GPUI потребує бібліотек Wayland/X11, xkbcommon, fontconfig і freetype (пакети розробки).
 Тести рендера потребують GPU; на машині без нього: `HATA_NO_GPU=1 cargo test`.
 
+### Windows
+
+На Windows збирається звичайним `cargo build` (потрібен Windows SDK: GPUI компілює свої шейдери
+`fxc.exe`). Крос-збірка з Linux — таргет `x86_64-pc-windows-gnu` і mingw; шейдери GPUI тоді
+компілює Windows-машина по SSH:
+
+```sh
+scripts/gpui-shaders.sh <windows-host>            # → target/gpui-shaders/<версія>
+scripts/windows-tests.sh <windows-host>           # усі тести на справжньому Windows
+GPUI_SHADERS_DIR=$PWD/target/gpui-shaders/0.3.0 cargo build -p hata-app --target x86_64-pc-windows-gnu
+scripts/windows-shot.sh <windows-host> <user> shot.png town.json   # редактор на робочому столі, знімок
+```
+
+Перевірено 2026-12-10: Windows 11, AMD Radeon Vega 8 — усі тести зелені, редактор працює.
+Рендер бере Vulkan, DX12 або Metal; GPU-бекенд OpenGL на Windows вимкнено (див. `hata-render`).
+
 ## Крейти
 
 | Крейт | Що робить |

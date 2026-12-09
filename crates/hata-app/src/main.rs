@@ -10,6 +10,23 @@ use gpui_platform::application;
 
 use editor::Editor;
 
+/// The window's size when the screen has room for it, in logical pixels.
+const WINDOW: (f32, f32) = (1280.0, 820.0);
+/// The share of the screen's free area (without taskbar or dock) a window may take.
+const SCREEN_SHARE: f32 = 0.92;
+
+/// [`WINDOW`], shrunk to fit the primary screen: with display scaling a fixed size can be
+/// taller than the screen (125 % on a 1080p laptop left the status line under the taskbar).
+fn window_size(cx: &App) -> gpui::Size<gpui::Pixels> {
+    let (mut width, mut height) = WINDOW;
+    if let Some(display) = cx.primary_display() {
+        let free = display.visible_bounds().size;
+        width = width.min(free.width.as_f32() * SCREEN_SHARE);
+        height = height.min(free.height.as_f32() * SCREEN_SHARE);
+    }
+    size(px(width), px(height))
+}
+
 /// Where an editor started without a path saves.
 const DEFAULT_PATH: &str = "hata-project.json";
 
@@ -26,7 +43,7 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let bounds = Bounds::centered(None, window_size(cx), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {

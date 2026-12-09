@@ -19,6 +19,23 @@ const SUN: Vec3 = Vec3::new(0.45, 0.8, 0.35);
 const GROUND_MIN: f32 = 160.0;
 /// …and this many times the camera's distance.
 const GROUND_PER_DISTANCE: f32 = 4.0;
+/// The backend sets to try, in order. `WGPU_BACKEND` overrides them.
+///
+/// The native APIs (Vulkan, Direct3D 12, Metal) come first. OpenGL is only a fallback, and never
+/// on Windows: there, merely enumerating wgpu's GL backend corrupted the heap and killed the
+/// process (0xC0000374, measured 2026-12-10 on Windows 11 with an AMD Vega 8, mingw build),
+/// while DX12 and Vulkan alone passed every render test.
+fn backend_order() -> Vec<wgpu::Backends> {
+    if let Some(chosen) = wgpu::Backends::from_env() {
+        return vec![chosen];
+    }
+    let mut order = vec![wgpu::Backends::PRIMARY];
+    if !cfg!(windows) {
+        order.push(wgpu::Backends::GL);
+    }
+    order
+}
+
 /// Bytes of the uniform block `Globals` in `scene.wgsl`.
 const GLOBALS_BYTES: usize = 16 * 4 + 4 * 16;
 
@@ -120,16 +137,29 @@ impl Renderer {
         pollster::block_on(Self::open())
     }
 
+    /// The first adapter of the first backend set that has one.
+    async fn find_adapter() -> Result<wgpu::Adapter, RenderError> {
+        let mut last = String::from("no backend tried");
+        for backends in backend_order() {
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+            descriptor.backends = backends;
+            let instance = wgpu::Instance::new(descriptor);
+            match instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    ..Default::default()
+                })
+                .await
+            {
+                Ok(adapter) => return Ok(adapter),
+                Err(e) => last = format!("{backends:?}: {e}"),
+            }
+        }
+        Err(RenderError::NoAdapter(last))
+    }
+
     async fn open() -> Result<Self, RenderError> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| RenderError::NoAdapter(e.to_string()))?;
+        let adapter = Self::find_adapter().await?;
         let info = adapter.get_info();
         let name = format!("{} ({:?})", info.name, info.backend);
         let samples = if adapter
