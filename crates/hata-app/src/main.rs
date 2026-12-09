@@ -1,5 +1,6 @@
-//! `hata [project.json]`: the editor. Without a path it starts empty and saves to
-//! `hata-project.json` in the current folder.
+//! `hata [project.json] [--bench FRAMES [--blocks N]]`: the editor. Without a path it starts
+//! empty and saves to `hata-project.json` in the current folder. `--bench` times frames while
+//! the camera turns, prints JSON and quits (`--blocks N` shows a field of N cubes instead).
 
 mod editor;
 
@@ -30,11 +31,40 @@ fn window_size(cx: &App) -> gpui::Size<gpui::Pixels> {
 /// Where an editor started without a path saves.
 const DEFAULT_PATH: &str = "hata-project.json";
 
+/// The project path and the benchmark, from the command line.
+fn parse_args(
+    args: impl Iterator<Item = String>,
+) -> Result<(PathBuf, Option<editor::Bench>), String> {
+    let (mut path, mut frames, mut blocks) = (None, None, None);
+    let mut args = args.peekable();
+    while let Some(arg) = args.next() {
+        let mut number = |flag: &str| -> Result<usize, String> {
+            let value = args.next().ok_or(format!("{flag} needs a number"))?;
+            value
+                .parse()
+                .map_err(|_| format!("{flag}: {value:?} is not a number"))
+        };
+        match arg.as_str() {
+            "--bench" => frames = Some(number("--bench")?),
+            "--blocks" => blocks = Some(number("--blocks")?),
+            flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
+            _ if path.is_none() => path = Some(PathBuf::from(arg)),
+            _ => return Err(format!("unexpected argument {arg:?}")),
+        }
+    }
+    let bench = frames.map(|f| editor::Bench::new(f, blocks));
+    Ok((path.unwrap_or_else(|| DEFAULT_PATH.into()), bench))
+}
+
 fn main() {
-    let path = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| DEFAULT_PATH.into());
+    let (path, bench) = match parse_args(std::env::args().skip(1)) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            eprintln!("hata: {e}\nusage: hata [project.json] [--bench FRAMES [--blocks N]]");
+            std::process::exit(2);
+        }
+    };
+    let mut bench = Some(bench);
     application().run(move |cx: &mut App| {
         editor::bind_keys(cx);
         cx.on_window_closed(|cx, _| {
@@ -54,7 +84,7 @@ fn main() {
         };
         let path = path.clone();
         let opened = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Editor::new(path, window, cx))
+            cx.new(|cx| Editor::new(path, bench.take().flatten(), window, cx))
         });
         cx.spawn(async move |cx| {
             if let Err(e) = opened.await {

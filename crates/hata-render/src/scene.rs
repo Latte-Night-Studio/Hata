@@ -282,6 +282,37 @@ pub fn frame_scene(
     scene
 }
 
+/// The benchmark scene: `n` unit cubes in a square field, spaced a quarter block apart, and a
+/// camera that sees all of them. The same field is timed by `hata-cli bench`, by the editor's
+/// `--bench` and by the UI spikes, so their numbers compare.
+pub fn block_field(n: usize) -> (Scene, crate::Camera) {
+    let side = (n as f64).sqrt().ceil() as usize;
+    let opaque = (0..n)
+        .map(|i| {
+            let (x, z) = ((i % side) as f32, (i / side) as f32);
+            let shade = 0.3 + 0.5 * ((i * 7919) % 97) as f32 / 97.0;
+            Instance::aabb(
+                Vec3::new(x * 1.25, 0.0, z * 1.25),
+                Vec3::ONE,
+                [shade, 0.4, 0.8 - shade * 0.5, 1.0],
+            )
+        })
+        .collect();
+    let centre = side as f32 * 1.25 * 0.5;
+    let camera = crate::Camera {
+        target: Vec3::new(centre, 0.0, centre),
+        distance: side as f32 * 1.6,
+        ..crate::Camera::default()
+    };
+    (
+        Scene {
+            opaque,
+            translucent: vec![],
+        },
+        camera,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

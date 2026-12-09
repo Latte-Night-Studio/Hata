@@ -16,7 +16,6 @@ hata-gen.workspace = true
 hata-render.workspace = true
 image.workspace = true
 serde_json.workspace = true
-glam.workspace = true
 anyhow.workspace = true
 
 [lints]

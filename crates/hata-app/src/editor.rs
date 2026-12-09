@@ -16,7 +16,7 @@ use gpui::{
 use hata_core::{
     Document, Hit, Plan, Project, Ray, Stroke, Tool, pick, pick_at_level, plane_cell, style,
 };
-use hata_render::{Camera, Ghost, Renderer, frame_scene};
+use hata_render::{Camera, Ghost, Renderer, block_field, frame_scene};
 
 actions!(
     hata,
@@ -67,6 +67,57 @@ impl Theme {
     const WARN: u32 = 0xffc46b;
 }
 
+/// `--bench`: the camera turns a little every frame, the frames are timed, and the editor
+/// prints the timings as JSON and quits. Timings include GPUI's own work: the interval is from
+/// one frame to the next, the draw is the 3D frame and its readback.
+pub struct Bench {
+    frames: usize,
+    /// Show this many unit cubes (`hata_render::block_field`) instead of the project.
+    blocks: Option<usize>,
+    intervals: Vec<f64>,
+    draws: Vec<f64>,
+    last: Option<Instant>,
+}
+
+impl Bench {
+    pub fn new(frames: usize, blocks: Option<usize>) -> Self {
+        Bench {
+            frames,
+            blocks,
+            intervals: Vec::new(),
+            draws: Vec::new(),
+            last: None,
+        }
+    }
+
+    /// Record one frame; `true` when enough were timed.
+    fn tick(&mut self, draw_ms: f32) -> bool {
+        let now = Instant::now();
+        if let Some(last) = self.last {
+            self.intervals
+                .push(now.duration_since(last).as_secs_f64() * 1000.0);
+            self.draws.push(draw_ms as f64);
+        }
+        self.last = Some(now);
+        self.intervals.len() >= self.frames
+    }
+
+    fn report(&self, scene: &str, adapter: &str) -> String {
+        let stats = |v: &[f64]| {
+            let mut v = v.to_vec();
+            v.sort_by(f64::total_cmp);
+            let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+            (at(0.5), at(0.95))
+        };
+        let (im, ip) = stats(&self.intervals);
+        let (dm, dp) = stats(&self.draws);
+        format!(
+            "{{\"ui\":\"gpui\",\"scene\":\"{scene}\",\"adapter\":\"{adapter}\",\"frames\":{},\"interval_median_ms\":{im:.2},\"interval_p95_ms\":{ip:.2},\"draw_median_ms\":{dm:.2},\"draw_p95_ms\":{dp:.2}}}",
+            self.intervals.len()
+        )
+    }
+}
+
 /// A drag that moves the camera.
 #[derive(Clone, Copy)]
 struct CameraDrag {
@@ -106,10 +157,16 @@ pub struct Editor {
     saved: u64,
     render_ms: f32,
     message: Option<SharedString>,
+    bench: Option<Bench>,
 }
 
 impl Editor {
-    pub fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        path: PathBuf,
+        bench: Option<Bench>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let (doc, open_error) = match std::fs::read_to_string(&path) {
@@ -123,7 +180,9 @@ impl Editor {
             },
         };
         let mut camera = Camera::default();
-        if !doc.plan().is_empty() {
+        if let Some(n) = bench.as_ref().and_then(|b| b.blocks) {
+            camera = block_field(n).1;
+        } else if !doc.plan().is_empty() {
             camera.frame(doc.plan(), doc.style());
         }
         let message = open_error.as_ref().map(|e| {
@@ -151,6 +210,7 @@ impl Editor {
             saved: 0,
             render_ms: 0.0,
             message,
+            bench,
         }
     }
 
@@ -358,6 +418,9 @@ impl Editor {
         let style = self.doc.style();
         // The scene is built and uploaded only when it changed; a camera move just draws.
         let scene = (self.frame_key.map(|k| k.revision) != Some(self.revision)).then(|| {
+            if let Some(n) = self.bench.as_ref().and_then(|b| b.blocks) {
+                return block_field(n).0;
+            }
             let plan = self.shown_plan();
             frame_scene(&plan, style, &hata_gen::measure(&plan), self.ghost)
         });
@@ -653,7 +716,24 @@ fn plain_button(id: &'static str, label: &'static str, enabled: bool) -> Statefu
 }
 
 impl Render for Editor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(bench) = &mut self.bench {
+            if bench.tick(self.render_ms) {
+                let scene = match bench.blocks {
+                    Some(n) => format!("{n} blocks"),
+                    None => format!("{} modules", self.doc.plan().len()),
+                };
+                let adapter = self
+                    .renderer
+                    .as_ref()
+                    .map(|r| r.adapter())
+                    .unwrap_or("none");
+                println!("{}", bench.report(&scene, adapter));
+                cx.quit();
+            }
+            self.camera.orbit(3.0, 0.0);
+            window.request_animation_frame();
+        }
         div()
             .size_full()
             .flex()
@@ -742,7 +822,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let (editor, cx) = app.add_window_view({
             let path = path.clone();
-            |window, cx| Editor::new(path, window, cx)
+            |window, cx| Editor::new(path, None, window, cx)
         });
         let none = Modifiers::default();
         draw(cx);

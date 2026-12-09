@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use hata_core::{Document, Project};
-use hata_render::{Camera, Instance, Renderer, Scene, frame_scene};
+use hata_render::{Camera, Renderer, block_field, frame_scene};
 use serde_json::json;
 
 const USAGE: &str = "usage:
@@ -116,28 +116,7 @@ fn bench(args: &[String]) -> Result<serde_json::Value> {
     let blocks: usize = option(args, "--blocks")?.unwrap_or(100_000);
     let frames: usize = option(args, "--frames")?.unwrap_or(60).max(2);
     let (width, height) = size(args)?;
-    let side = (blocks as f64).sqrt().ceil() as usize;
-    let opaque = (0..blocks)
-        .map(|i| {
-            let (x, z) = ((i % side) as f32, (i / side) as f32);
-            let shade = 0.3 + 0.5 * ((i * 7919) % 97) as f32 / 97.0;
-            Instance::aabb(
-                glam::Vec3::new(x * 1.25, 0.0, z * 1.25),
-                glam::Vec3::ONE,
-                [shade, 0.4, 0.8 - shade * 0.5, 1.0],
-            )
-        })
-        .collect();
-    let scene = Scene {
-        opaque,
-        translucent: vec![],
-    };
-    let centre = side as f32 * 1.25 * 0.5;
-    let mut camera = Camera {
-        target: glam::Vec3::new(centre, 0.0, centre),
-        distance: side as f32 * 1.6,
-        ..Camera::default()
-    };
+    let (scene, mut camera) = block_field(blocks);
     let mut renderer = Renderer::new()?;
     let started = Instant::now();
     renderer.set_scene(&scene);

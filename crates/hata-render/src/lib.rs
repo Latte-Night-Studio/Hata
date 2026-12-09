@@ -10,4 +10,4 @@ mod scene;
 
 pub use camera::Camera;
 pub use gpu::{Image, RenderError, Renderer};
-pub use scene::{Ghost, Instance, Scene, frame_scene};
+pub use scene::{Ghost, Instance, Scene, block_field, frame_scene};

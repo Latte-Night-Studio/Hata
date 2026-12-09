@@ -39,7 +39,7 @@ exec dbus-run-session -- sh -c '
   # whose environment names this bus, and nothing else.
   for p in $(pgrep -u "$(id -u)"); do
     [ "$p" = "$$" ] && continue
-    if tr "\0" "\n" < /proc/$p/environ 2>/dev/null \
+    if tr "\0" "\n" 2>/dev/null < /proc/$p/environ \
         | grep -qxF "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"; then
       kill "$p" 2>/dev/null || true
     fi
