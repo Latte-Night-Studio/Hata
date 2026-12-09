@@ -1,0 +1,19 @@
+[package]
+name = "hata-update"
+description = "Hata's updater: reads release manifests from GitHub, installs any version side by side, switches and rolls back (docs/updates.md)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+semver = { version = "1", features = ["serde"] }
+sha2 = "0.11"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+dirs = "7"
+
+[lints]
+workspace = true
