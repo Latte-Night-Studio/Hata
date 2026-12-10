@@ -203,10 +203,17 @@ fn open_textures() -> (Option<Textures>, SharedString) {
             "Кольори: Minecraft не знайдено (Prism, офіційний лаунчер або HATA_MINECRAFT_JAR)."
                 .into(),
         ),
-        Some(jar) => match Textures::open(&jar) {
+        Some(jar) => match Textures::open(&jar, &hata_mc::resource_packs()) {
             Ok(textures) => (
                 Some(textures),
-                format!("Текстури Minecraft {} з вашого jar.", jar.version).into(),
+                match hata_mc::resource_packs().len() {
+                    0 => format!("Текстури Minecraft {} з вашого jar.", jar.version),
+                    n => format!(
+                        "Текстури Minecraft {} з вашого jar і ресурс-паків: {n}.",
+                        jar.version
+                    ),
+                }
+                .into(),
             ),
             Err(e) => (None, format!("Кольори: jar не прочитано: {e}").into()),
         },

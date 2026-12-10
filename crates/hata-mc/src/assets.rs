@@ -1,12 +1,12 @@
-//! Block looks out of a client jar: blockstate → model → textures, resolved as the game does,
-//! and reduced to what Hata draws. For each side of a block that is the texture of the largest
+//! Block looks out of a client jar and the resource packs laid over it: blockstate → model →
+//! textures, resolved as the game does, and reduced to what Hata draws. For each side of a block that is the texture of the largest
 //! model face toward that side, and how that texture lies on the side once the model is turned
 //! (its `x` and `y`, the face's own `rotation`, `uvlock`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io::{Read, Seek};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
@@ -31,6 +31,9 @@ pub struct SideLook {
     pub flip_v: bool,
     /// Coloured by the biome (leaves, grass): the renderer multiplies it by a tint.
     pub tint: bool,
+    /// Drawn see-through, its alpha blended (`force_translucent`, as the game's glass): a pack
+    /// may give such a texture half-clear pixels. Otherwise clear pixels are holes.
+    pub translucent: bool,
 }
 
 /// What a block looks like, side by side ([`SIDES`] order); `None` where no model face looks
@@ -52,17 +55,87 @@ impl fmt::Display for AssetError {
 
 impl std::error::Error for AssetError {}
 
-/// The assets of one client jar (or any zip laid out like one: a resource pack).
-pub struct Assets<R> {
-    zip: zip::ZipArchive<R>,
+trait ReadSeek: Read + Seek {}
+
+impl<T: Read + Seek> ReadSeek for T {}
+
+/// One place assets are read from: a zip (the client jar, a zipped pack) or a folder (an
+/// unzipped pack), both laid out as `assets/<namespace>/…`.
+enum Source {
+    Zip(zip::ZipArchive<Box<dyn ReadSeek>>),
+    Dir(PathBuf),
+}
+
+impl Source {
+    fn open(path: &Path) -> Result<Self, AssetError> {
+        if path.is_dir() {
+            return Ok(Source::Dir(path.to_owned()));
+        }
+        let file = std::fs::File::open(path)
+            .map_err(|e| AssetError(format!("{}: {e}", path.display())))?;
+        Self::zip(file).map_err(|e| AssetError(format!("{}: {}", path.display(), e.0)))
+    }
+
+    fn zip(reader: impl Read + Seek + 'static) -> Result<Self, AssetError> {
+        let reader: Box<dyn ReadSeek> = Box::new(reader);
+        zip::ZipArchive::new(reader)
+            .map(Source::Zip)
+            .map_err(|e| AssetError(e.to_string()))
+    }
+
+    fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        match self {
+            Source::Zip(zip) => {
+                let mut file = zip.by_name(path).ok()?;
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).ok()?;
+                Some(bytes)
+            }
+            Source::Dir(root) => std::fs::read(root.join(path)).ok(),
+        }
+    }
+}
+
+/// The assets of a client jar and the resource packs laid over it (R-LOOK-PACKS): a file is
+/// read from the first source that has it, packs before the jar, as the game reads them.
+pub struct Assets {
+    sources: Vec<Source>,
     models: HashMap<String, Option<Value>>,
 }
 
-impl Assets<std::fs::File> {
+impl Assets {
+    /// The jar (or any zip or folder laid out like one).
     pub fn open(path: &Path) -> Result<Self, AssetError> {
-        let file = std::fs::File::open(path)
-            .map_err(|e| AssetError(format!("{}: {e}", path.display())))?;
-        Self::from_reader(file)
+        Ok(Self::from_source(Source::open(path)?))
+    }
+
+    /// A zip read from memory or any other reader.
+    pub fn from_reader(reader: impl Read + Seek + 'static) -> Result<Self, AssetError> {
+        Ok(Self::from_source(Source::zip(reader)?))
+    }
+
+    fn from_source(source: Source) -> Self {
+        Assets {
+            sources: vec![source],
+            models: HashMap::new(),
+        }
+    }
+
+    /// Lay a resource pack (a zip or a folder) over what is there: its files win over every
+    /// source laid before it.
+    pub fn with_pack(self, path: &Path) -> Result<Self, AssetError> {
+        Ok(self.over(Source::open(path)?))
+    }
+
+    /// [`Assets::with_pack`] for a zipped pack read from memory.
+    pub fn with_pack_reader(self, reader: impl Read + Seek + 'static) -> Result<Self, AssetError> {
+        Ok(self.over(Source::zip(reader)?))
+    }
+
+    fn over(mut self, source: Source) -> Self {
+        self.sources.insert(0, source);
+        self.models.clear();
+        self
     }
 }
 
@@ -212,20 +285,9 @@ fn placed(apply: &Value) -> Option<Placed> {
     })
 }
 
-impl<R: Read + Seek> Assets<R> {
-    pub fn from_reader(reader: R) -> Result<Self, AssetError> {
-        let zip = zip::ZipArchive::new(reader).map_err(|e| AssetError(e.to_string()))?;
-        Ok(Assets {
-            zip,
-            models: HashMap::new(),
-        })
-    }
-
+impl Assets {
     fn read(&mut self, path: &str) -> Option<Vec<u8>> {
-        let mut file = self.zip.by_name(path).ok()?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).ok()?;
-        Some(bytes)
+        self.sources.iter_mut().find_map(|source| source.read(path))
     }
 
     fn json(&mut self, path: &str) -> Option<Value> {
@@ -304,17 +366,23 @@ impl<R: Read + Seek> Assets<R> {
             let Some((textures, elements)) = self.resolved(&part.model) else {
                 continue;
             };
-            let texture = |reference: &str| -> Option<String> {
+            // A texture's name and whether it is see-through.
+            let texture = |reference: &str| -> Option<(String, bool)> {
                 let mut r = reference.to_owned();
+                let mut translucent = false;
                 for _ in 0..16 {
                     match r.strip_prefix('#') {
                         // A name, or (since 26.1) an object naming its sprite.
                         Some(var) => {
                             let value = textures.get(var)?;
+                            translucent |= value
+                                .get("force_translucent")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
                             let name = value.as_str().or_else(|| value.get("sprite")?.as_str());
                             r = name?.to_owned();
                         }
-                        None => return Some(namespaced(&r)),
+                        None => return Some((namespaced(&r), translucent)),
                     }
                 }
                 None
@@ -323,7 +391,8 @@ impl<R: Read + Seek> Assets<R> {
                 look.plant = textures
                     .contains_key("plant")
                     .then(|| texture("#plant"))
-                    .flatten();
+                    .flatten()
+                    .map(|(name, _)| name);
             }
             for candidate in faces(&elements, &part, &texture) {
                 if candidate.area > best[candidate.side] {
@@ -362,7 +431,7 @@ impl<R: Read + Seek> Assets<R> {
 fn faces(
     elements: &[Value],
     part: &Placed,
-    texture: &dyn Fn(&str) -> Option<String>,
+    texture: &dyn Fn(&str) -> Option<(String, bool)>,
 ) -> Vec<Candidate> {
     let mut out = Vec::new();
     for element in elements {
@@ -394,7 +463,7 @@ fn faces(
             let Some(reference) = face.get("texture").and_then(Value::as_str) else {
                 continue;
             };
-            let Some(texture) = texture(reference) else {
+            let Some((texture, translucent)) = texture(reference) else {
                 continue;
             };
             let area = match name.as_str() {
@@ -421,6 +490,7 @@ fn faces(
                     flip_u: a == neg(big_u) || a == neg(big_v),
                     flip_v: b == neg(big_u) || b == neg(big_v),
                     tint: face.get("tintindex").is_some(),
+                    translucent,
                 },
             });
         }

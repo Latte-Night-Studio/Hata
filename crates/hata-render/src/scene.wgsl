@@ -40,6 +40,9 @@ const FLIP_U: u32 = 2u;
 const FLIP_V: u32 = 4u;
 const TINT: u32 = 8u;
 const PART_UV: u32 = 0x1000000u;
+const TRANSLUCENT: u32 = 0x2000000u;
+// The fragment's copy of TRANSLUCENT, next to the side's four bits.
+const BLEND: u32 = 16u;
 
 // The directions u and v grow along on each side (the game's defaults: hata_mc::frame).
 var<private> FACE_U: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
@@ -112,6 +115,9 @@ fn part_vs(@builtin(vertex_index) index: u32, part: Part) -> PartOut {
     let packed = part.skin[face / 2u];
     out.layer = (packed >> (16u * (face % 2u))) & 0xffffu;
     out.bits = (part.skin.w >> (4u * face)) & 0xfu;
+    if (part.skin.w & TRANSLUCENT) != 0u {
+        out.bits |= BLEND;
+    }
     // Where on the side this corner is: over the block the part stands in, so a half slab
     // shows half a texture; or over the part itself, for planes that lie across their block.
     var p = world - floor(part.origin + vec3<f32>(0.001));
@@ -152,11 +158,13 @@ fn part_fs(in: PartOut) -> @location(0) vec4<f32> {
     let texel = textureSample(atlas, atlas_sampler, in.uv, min(in.layer, last));
     var base = in.color;
     if in.layer != NO_LAYER {
-        if texel.a < 0.5 {
+        // Clear pixels are holes; a see-through texture blends the rest by its alpha.
+        let blend = (in.bits & BLEND) != 0u;
+        if texel.a < select(0.5, 0.004, blend) {
             discard;
         }
         let tint = select(vec3<f32>(1.0), in.color.rgb, (in.bits & TINT) != 0u);
-        base = vec4<f32>(texel.rgb * tint, 1.0);
+        base = vec4<f32>(texel.rgb * tint, select(1.0, texel.a, blend));
     }
     return finish(vec4<f32>(fog(lit(base.rgb, in.normal), in.world), base.a));
 }

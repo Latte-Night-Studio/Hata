@@ -30,6 +30,17 @@ fn jar() -> Cursor<Vec<u8>> {
             "assets/minecraft/blockstates/post.json",
             br#"{"variants":{"axis=x":{"model":"block/post","x":90,"y":90}}}"#.to_vec(),
         ),
+        // A see-through block, as the game marks glass.
+        (
+            "assets/minecraft/blockstates/glassy.json",
+            br#"{"variants":{"":{"model":"block/glassy"}}}"#.to_vec(),
+        ),
+        (
+            "assets/minecraft/models/block/glassy.json",
+            br##"{"textures":{"t":{"sprite":"block/post_end","force_translucent":true}},
+                "elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"up":{"texture":"#t"}}}]}"##
+                .to_vec(),
+        ),
         // A block the jar knows whose picture is missing.
         (
             "assets/minecraft/blockstates/ghost.json",
@@ -106,6 +117,14 @@ fn a_look_becomes_a_skin_with_the_texture_s_pixels_and_its_lie() {
         "tinted green: {:?}",
         worn[0].color
     );
+    assert!(!look.translucent && look.skin.bits & Skin::TRANSLUCENT == 0);
+    // R-LOOK-ATLAS: a see-through block wears the mark and is drawn in the blended pass.
+    let glassy = textures.look("minecraft:glassy").unwrap();
+    assert!(glassy.translucent && glassy.skin.bits & Skin::TRANSLUCENT != 0);
+    let mut glass = hata_gen::Volume::default();
+    glass.set([0, 0, 0], "minecraft:glassy".to_owned());
+    let drawn = textured_block_scene(&glass, &mut textures);
+    assert!(drawn.opaque.is_empty() && drawn.translucent.len() == 1);
     let bare = scene
         .opaque
         .iter()
@@ -118,4 +137,38 @@ fn a_look_becomes_a_skin_with_the_texture_s_pixels_and_its_lie() {
     );
     // R-LOOK-FALLBACK: a block whose textures cannot be read keeps its colour too.
     assert_eq!(textures.look("minecraft:ghost"), None);
+}
+
+#[test]
+fn r_look_packs_the_first_pack_named_lies_on_top() {
+    // A jar on disk and two unzipped packs that both recolour the same texture.
+    let root = std::env::temp_dir().join(format!("hata-packs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let jar_path = root.join("client.jar");
+    std::fs::write(&jar_path, jar().into_inner()).unwrap();
+    let pack = |name: &str, rgba: [u8; 4]| {
+        let dir = root.join(name).join("assets/minecraft/textures/block");
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = image::RgbaImage::from_pixel(16, 16, image::Rgba(rgba));
+        image.save(dir.join("post_bark.png")).unwrap();
+        root.join(name)
+    };
+    let top = pack("top", [1, 2, 3, 255]);
+    let under = pack("under", [9, 9, 9, 255]);
+    let jar = hata_mc::ClientJar {
+        path: jar_path,
+        version: "test".into(),
+    };
+    let mut textures = Textures::open(&jar, &[top, under]).unwrap();
+    let look = textures.look("minecraft:post[axis=x]").unwrap();
+    let bark = look
+        .skin
+        .layers
+        .iter()
+        .map(|&l| textures.atlas().layer(l as usize)[..4].to_vec())
+        .find(|p| p != &[200, 150, 100, 255])
+        .unwrap();
+    assert_eq!(bark, vec![1, 2, 3, 255], "the first pack named is on top");
+    let _ = std::fs::remove_dir_all(&root);
 }

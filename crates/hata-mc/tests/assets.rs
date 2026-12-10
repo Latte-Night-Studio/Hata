@@ -7,7 +7,7 @@ use std::io::{Cursor, Write};
 use hata_mc::{Assets, BlockLook, SIDES, frame};
 
 /// A jar holding these files.
-fn jar(files: &[(&str, Vec<u8>)]) -> Assets<Cursor<Vec<u8>>> {
+fn jar(files: &[(&str, Vec<u8>)]) -> Assets {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -51,7 +51,7 @@ fn files(extra: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
     all
 }
 
-fn assets(extra: &[(String, Vec<u8>)]) -> Assets<Cursor<Vec<u8>>> {
+fn assets(extra: &[(String, Vec<u8>)]) -> Assets {
     let all = files(extra);
     let refs: Vec<(&str, Vec<u8>)> = all.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
     jar(&refs)
@@ -266,4 +266,102 @@ fn textures_come_out_sixteen_square_from_any_size_and_from_strips() {
     let strip = a.texture("block/strip").unwrap();
     assert!(strip.chunks(4).all(|p| p == red));
     assert!(a.texture("block/missing").is_none());
+}
+
+/// A zip holding these files, for a pack.
+fn zipped(files: &[(&str, Vec<u8>)]) -> Cursor<Vec<u8>> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (path, bytes) in files {
+        zip.start_file(*path, options).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    Cursor::new(zip.finish().unwrap().into_inner())
+}
+
+#[test]
+fn r_look_packs_a_pack_wins_file_by_file_and_the_top_pack_wins() {
+    let red = [200, 10, 10, 255];
+    let green = [10, 200, 10, 255];
+    let blue = [10, 10, 200, 255];
+    let jar_files = files(&[(
+        "assets/minecraft/textures/block/log_bark.png".into(),
+        png(16, 16, |_, _| red),
+    )]);
+    let refs: Vec<(&str, Vec<u8>)> = jar_files
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.clone()))
+        .collect();
+    let under = zipped(&[
+        (
+            "assets/minecraft/textures/block/log_bark.png",
+            png(16, 16, |_, _| green),
+        ),
+        (
+            "assets/minecraft/textures/block/log_end.png",
+            png(16, 16, |_, _| green),
+        ),
+    ]);
+    // An unzipped pack on top: a folder laid out the same way.
+    let top = std::env::temp_dir().join(format!("hata-pack-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    let dir = top.join("assets/minecraft/textures/block");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("log_end.png"), png(16, 16, |_, _| blue)).unwrap();
+    // It also turns the log's model: its ends now show the bark.
+    let models = top.join("assets/minecraft/models/block");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(
+        models.join("test_log.json"),
+        r#"{"parent":"minecraft:block/pole","textures":{"end":"block/log_bark","side":"block/log_bark"}}"#,
+    )
+    .unwrap();
+
+    let jar_only = || jar(&refs);
+    // Looked up once before the packs come: what was read then must not stick.
+    let mut layered = jar_only();
+    assert!(layered.block("minecraft:test_log[axis=y]").is_some());
+    let mut layered = layered
+        .with_pack_reader(under.clone())
+        .unwrap()
+        .with_pack(&top)
+        .unwrap();
+    // Textures: the top pack's end, the lower pack's bark (the top has none), never the jar's.
+    assert_eq!(&layered.texture("block/log_end").unwrap()[..4], &blue);
+    assert_eq!(&layered.texture("block/log_bark").unwrap()[..4], &green);
+    // Models too: the top pack's model replaces the jar's whole file.
+    let look = layered.block("minecraft:test_log[axis=y]").unwrap();
+    assert_eq!(side(&look, "up").texture, "minecraft:block/log_bark");
+    // Without packs, the jar's own.
+    let mut plain = jar_only();
+    assert_eq!(&plain.texture("block/log_bark").unwrap()[..4], &red);
+    assert_eq!(
+        side(&plain.block("minecraft:test_log[axis=y]").unwrap(), "up").texture,
+        "minecraft:block/log_end"
+    );
+    let _ = std::fs::remove_dir_all(&top);
+}
+
+#[test]
+fn r_look_atlas_a_texture_marked_translucent_is_see_through() {
+    let mut a = assets(&[
+        text(
+            "assets/minecraft/models/block/pane_glass.json",
+            r##"{"parent":"block/box","textures":{
+                "top":{"sprite":"block/glass","force_translucent":true},
+                "bottom":"block/glass","side":{"sprite":"block/glass"}}}"##,
+        ),
+        text(
+            "assets/minecraft/blockstates/pane_glass.json",
+            r#"{"variants":{"":{"model":"block/pane_glass"}}}"#,
+        ),
+    ]);
+    let look = a.block("minecraft:pane_glass").unwrap();
+    assert!(side(&look, "up").translucent);
+    assert!(!side(&look, "down").translucent, "a plain name is not");
+    assert!(
+        !side(&look, "north").translucent,
+        "nor a sprite without the mark"
+    );
 }

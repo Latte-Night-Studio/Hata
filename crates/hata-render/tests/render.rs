@@ -429,3 +429,52 @@ fn a_texture_lies_on_a_side_as_its_frame_says_and_its_holes_show_through() {
         at(&image, 0.75, 0.5)
     );
 }
+
+#[test]
+fn a_translucent_texture_blends_and_an_unmarked_one_stays_solid() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let mut atlas = Atlas::default();
+    // Red at half alpha everywhere: above the cut-out threshold, so unmarked it is solid.
+    let half_red = atlas
+        .push((0..16 * 16).flat_map(|_| [230u8, 20, 20, 140]).collect())
+        .unwrap();
+    renderer.set_atlas(&atlas);
+    let camera = Camera {
+        target: Vec3::new(0.5, 0.5, 0.5),
+        yaw: 0.0,
+        pitch: 0.0,
+        distance: 3.0,
+    };
+    let behind = Instance::aabb(Vec3::new(-2.0, -1.0, -3.0), Vec3::new(5.0, 3.0, 1.0), BLUE);
+    let pane = Instance::aabb(Vec3::ZERO, Vec3::ONE, [1.0; 4]);
+    let (x, y) = camera
+        .project(Vec3::new(0.5, 0.5, 1.0), W as f32, H as f32)
+        .unwrap();
+    let mut skin = Skin::all(half_red);
+    let solid = render(
+        &mut renderer,
+        &Scene {
+            opaque: vec![behind, pane.with_skin(skin)],
+            translucent: vec![],
+        },
+        &camera,
+    )
+    .rgba_at(x as u32, y as u32);
+    assert!(reddish(solid), "unmarked: {solid:?}");
+    skin.bits |= Skin::TRANSLUCENT;
+    let blended = render(
+        &mut renderer,
+        &Scene {
+            opaque: vec![behind],
+            translucent: vec![pane.with_skin(skin)],
+        },
+        &camera,
+    )
+    .rgba_at(x as u32, y as u32);
+    assert!(
+        blended[0] > 40 && blended[2] > 40,
+        "red over blue should show both: {blended:?}"
+    );
+}

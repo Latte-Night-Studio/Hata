@@ -4,8 +4,6 @@
 //! as plates where the game's models put them, potted plants as a pot and crossed planes,
 //! everything else as a full block.
 
-use std::io::{Read, Seek};
-
 use glam::Vec3;
 use hata_gen::Volume;
 
@@ -155,9 +153,11 @@ fn parts(p: Vec3, state: &str, look: Option<Look>, out: &mut Scene) {
     };
     let colour = linear(rgba(hex, alpha));
     let skin = look.map_or(Skin::NONE, |l| l.skin);
+    // See-through: a colour with alpha, or a texture the game blends (R-LOOK-ATLAS).
+    let see_through = alpha < 1.0 || look.is_some_and(|l| l.translucent);
     let push = |out: &mut Scene, instance: Instance| {
         let instance = instance.with_skin(skin);
-        if alpha < 1.0 {
+        if see_through {
             out.translucent.push(instance)
         } else {
             out.opaque.push(instance)
@@ -311,7 +311,7 @@ pub fn block_scene(volume: &Volume) -> Scene {
 
 /// The scene of a town's blocks wearing Minecraft's textures where the jar knows the block, in
 /// colours where it does not. Textures the blocks need are added to `textures`' atlas.
-pub fn textured_block_scene<R: Read + Seek>(volume: &Volume, textures: &mut Textures<R>) -> Scene {
+pub fn textured_block_scene(volume: &Volume, textures: &mut Textures) -> Scene {
     scene_of(volume, |state| textures.look(state))
 }
 
@@ -445,6 +445,7 @@ mod tests {
         let look = Look {
             skin: Skin::all(0),
             plant: Some(1),
+            translucent: false,
         };
         let potted = boxes("minecraft:potted_red_tulip", Some(look));
         assert_eq!(potted.len(), 3, "{potted:?}");

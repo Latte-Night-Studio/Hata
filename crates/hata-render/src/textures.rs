@@ -3,7 +3,7 @@
 //! a jar the view keeps its colours (`crate::blocks`).
 
 use std::collections::HashMap;
-use std::io::{Read, Seek};
+use std::path::PathBuf;
 
 use hata_mc::{AssetError, Assets, ClientJar};
 
@@ -11,29 +11,34 @@ use crate::Skin;
 use crate::atlas::Atlas;
 
 /// What one block state wears: a skin for its parts and, for a potted plant, the atlas layer
-/// of its plant.
+/// of its plant. A see-through block is drawn blended, after the solid ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
     pub skin: Skin,
     pub plant: Option<u16>,
+    pub translucent: bool,
 }
 
-/// Block looks read from one jar, and the atlas of the textures they use so far.
-pub struct Textures<R = std::fs::File> {
-    assets: Assets<R>,
+/// Block looks read from one jar and the packs over it, and the atlas of the textures they use
+/// so far.
+pub struct Textures {
+    assets: Assets,
     atlas: Atlas,
     layers: HashMap<String, Option<u16>>,
     looks: HashMap<String, Option<Look>>,
 }
 
-impl Textures<std::fs::File> {
-    pub fn open(jar: &ClientJar) -> Result<Self, AssetError> {
-        Ok(Self::new(Assets::open(&jar.path)?))
+impl Textures {
+    /// The jar, with resource packs laid over it (the first on top).
+    pub fn open(jar: &ClientJar, packs: &[PathBuf]) -> Result<Self, AssetError> {
+        let mut assets = Assets::open(&jar.path)?;
+        for pack in packs.iter().rev() {
+            assets = assets.with_pack(pack)?;
+        }
+        Ok(Self::new(assets))
     }
-}
 
-impl<R: Read + Seek> Textures<R> {
-    pub fn new(assets: Assets<R>) -> Self {
+    pub fn new(assets: Assets) -> Self {
         Textures {
             assets,
             atlas: Atlas::default(),
@@ -86,7 +91,15 @@ impl<R: Read + Seek> Textures<R> {
             }
             let plant = block.plant.as_deref().and_then(|t| self.layer(t));
             let textured = skin.layers.iter().any(|&l| l != crate::NO_LAYER);
-            textured.then_some(Look { skin, plant })
+            let translucent = block.sides.iter().flatten().any(|side| side.translucent);
+            if translucent {
+                skin.bits |= Skin::TRANSLUCENT;
+            }
+            textured.then_some(Look {
+                skin,
+                plant,
+                translucent,
+            })
         });
         self.looks.insert(state.to_owned(), look);
         look

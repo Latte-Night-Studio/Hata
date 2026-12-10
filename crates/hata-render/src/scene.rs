@@ -42,6 +42,8 @@ impl Skin {
     /// Texture coordinates run over the part itself rather than over the block it stands in:
     /// for the crossed planes of a plant, which lie across their block.
     pub const PART_UV: u32 = 1 << 24;
+    /// The texture's alpha is blended, not cut: a see-through texture (`force_translucent`).
+    pub const TRANSLUCENT: u32 = 1 << 25;
 
     /// The same texture on every side, lying as the side's own frame has it.
     pub fn all(layer: u16) -> Self {

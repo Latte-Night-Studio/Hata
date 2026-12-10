@@ -42,7 +42,7 @@ fn generated_states() -> BTreeSet<String> {
 #[test]
 fn every_block_the_generator_makes_wears_the_game_s_textures() {
     let Some(jar) = jar() else { return };
-    let mut textures = Textures::open(&jar).unwrap();
+    let mut textures = Textures::open(&jar, &[]).unwrap();
     let states = generated_states();
     assert!(states.len() > 100, "{} states", states.len());
     for state in &states {

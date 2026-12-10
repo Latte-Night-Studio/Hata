@@ -14,6 +14,26 @@ pub struct ClientJar {
 /// The variable that names a jar to use instead of searching.
 pub const JAR_VARIABLE: &str = "HATA_MINECRAFT_JAR";
 
+/// The variable that names resource packs to lay over the jar (zips or folders), separated as
+/// the system separates paths (`:` on Linux, `;` on Windows), the first one on top.
+pub const PACKS_VARIABLE: &str = "HATA_RESOURCE_PACKS";
+
+/// The resource packs `HATA_RESOURCE_PACKS` names, the first on top.
+pub fn resource_packs() -> Vec<PathBuf> {
+    packs_from(std::env::var_os(PACKS_VARIABLE))
+}
+
+/// The packs named by a value of `HATA_RESOURCE_PACKS`; empty entries are skipped.
+pub fn packs_from(variable: Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    variable
+        .map(|v| {
+            std::env::split_paths(&v)
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The client jar to read: the one `HATA_MINECRAFT_JAR` names when it is set (none when that is
 /// not a file, so `HATA_MINECRAFT_JAR=none` keeps the colours), else the newest release among
 /// the jars of Prism Launcher and of the official launcher.
@@ -149,6 +169,19 @@ mod tests {
             "not a file: colours, not a search"
         );
         assert_eq!(choose_jar(None, &launchers).unwrap().version, "26.3");
+        // R-LOOK-PACKS: the packs variable lists paths in the system's way, first on top.
+        // An empty entry (`a::b`) is skipped, not taken for the current folder.
+        let packs = std::env::join_paths([
+            root.join("top.zip"),
+            std::path::PathBuf::new(),
+            root.join("under"),
+        ])
+        .unwrap();
+        assert_eq!(
+            packs_from(Some(packs)),
+            vec![root.join("top.zip"), root.join("under")]
+        );
+        assert!(packs_from(None).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -106,8 +106,17 @@ fn render(path: &str, out: &str, args: &[String]) -> Result<serde_json::Value> {
         };
         match found {
             Some(found) => {
-                let mut textures = Textures::open(&found)
-                    .with_context(|| format!("reading {}", found.path.display()))?;
+                // Packs: every --pack in order (the first on top), else HATA_RESOURCE_PACKS.
+                let mut packs: Vec<std::path::PathBuf> = args
+                    .windows(2)
+                    .filter(|w| w[0] == "--pack")
+                    .map(|w| w[1].clone().into())
+                    .collect();
+                if packs.is_empty() {
+                    packs = hata_mc::resource_packs();
+                }
+                let mut textures = Textures::open(&found, &packs)
+                    .context("reading Minecraft's textures (the jar and the resource packs)")?;
                 let scene = textured_block_scene(&volume, &mut textures);
                 renderer.set_atlas(textures.atlas());
                 jar = Some(found.path.display().to_string());
