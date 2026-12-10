@@ -298,7 +298,13 @@ fn r_extras_stand_on_open_ground_outside_every_module() {
                     !p.contains(cell),
                     "seed {seed}: {n} inside a module at {pos:?}"
                 );
-                assert_eq!(pos[1], 0, "seed {seed}: {n} not on the ground");
+                // On the ground, or (a flower box, R-FLOWERBOX) on a shelf.
+                let below = at(&v, pos[0], pos[1] - 1, pos[2]);
+                let on_shelf = name(below).ends_with("_trapdoor") && below.contains("half=top");
+                assert!(
+                    pos[1] == 0 || (n.starts_with("potted_") && on_shelf),
+                    "seed {seed}: {n} at {pos:?} on {below}"
+                );
             }
         }
     }
@@ -376,4 +382,131 @@ fn r_roof_eave_and_end_an_l_closes_its_valley_and_its_attic() {
     }
     // The open north side of A still overhangs.
     assert!(at(&v, 3, 6, -1).contains("stairs"));
+}
+
+/// The direction one step toward the house from a block outside a wall facing `facing`.
+fn inward(facing: &str) -> [i32; 3] {
+    match facing {
+        "north" => [0, 0, 1],
+        "south" => [0, 0, -1],
+        "west" => [1, 0, 0],
+        _ => [-1, 0, 0],
+    }
+}
+
+fn facing_of(b: &str) -> &str {
+    ["north", "south", "west", "east"]
+        .into_iter()
+        .find(|f| b.contains(&format!("facing={f}")))
+        .unwrap_or("")
+}
+
+#[test]
+fn r_shutters_hang_open_on_the_wall_beside_windows() {
+    let mut seen = 0;
+    for seed in 0..30 {
+        let v = build(&plan(&[(0, 0, 0), (1, 0, 0)]), &MEDIEVAL, seed);
+        for (p, b) in v.iter() {
+            if name(b).ends_with("_trapdoor") && b.contains("open=true") {
+                seen += 1;
+                assert!(
+                    matches!(p[1] % 7, 2 | 3),
+                    "seed {seed}: a shutter at the height of no window: {p:?}"
+                );
+                let d = inward(facing_of(b));
+                let wall = at(&v, p[0] + d[0], p[1], p[2] + d[2]);
+                assert!(
+                    wall != "air" && name(wall) != "glass_pane",
+                    "seed {seed}: shutter {p:?} hangs on {wall}"
+                );
+            }
+        }
+    }
+    assert!(seen > 0, "no house in 30 seeds had shutters");
+}
+
+#[test]
+fn r_flowerbox_a_shelf_and_a_flower_under_windows() {
+    let mut seen = 0;
+    for seed in 0..30 {
+        let v = build(&plan(&[(0, 0, 0)]), &MEDIEVAL, seed);
+        for (p, b) in v.iter() {
+            if name(b).ends_with("_trapdoor") && b.contains("half=top") && b.contains("open=false")
+            {
+                seen += 1;
+                assert!(
+                    name(at(&v, p[0], p[1] + 1, p[2])).starts_with("potted_"),
+                    "seed {seed}: empty shelf at {p:?}"
+                );
+                let d = inward(facing_of(b));
+                let pane = at(&v, p[0] + d[0], p[1] + 1, p[2] + d[2]);
+                assert_eq!(
+                    name(pane),
+                    "glass_pane",
+                    "seed {seed}: the box at {p:?} is under no window"
+                );
+            }
+        }
+    }
+    assert!(seen > 0, "no house in 30 seeds had flower boxes");
+}
+
+#[test]
+fn r_roof_flare_kicks_the_eave_out_and_down_on_open_sides() {
+    let mut flared = 0;
+    for seed in 0..30 {
+        let v = build(&plan(&[(0, 0, 0)]), &MEDIEVAL, seed);
+        let kicks: Vec<bool> = (-1..=7)
+            .map(|x| at(&v, x, 5, -2).contains("stairs"))
+            .collect();
+        if kicks.iter().any(|&k| k) {
+            flared += 1;
+            assert!(
+                kicks.iter().all(|&k| k),
+                "seed {seed}: a broken flare {kicks:?}"
+            );
+            for x in -1..=7 {
+                assert!(
+                    at(&v, x, 5, 8).contains("facing=north"),
+                    "seed {seed}: the other side has no flare at x {x}"
+                );
+            }
+        }
+    }
+    assert!(
+        (3..=27).contains(&flared),
+        "flared eaves are a coin toss: {flared}/30"
+    );
+}
+
+/// The direction a stair's `facing` names: where its high side is.
+fn direction(facing: &str) -> [i32; 3] {
+    match facing {
+        "north" => [0, 0, -1],
+        "south" => [0, 0, 1],
+        "west" => [-1, 0, 0],
+        _ => [1, 0, 0],
+    }
+}
+
+#[test]
+fn r_door_step_before_every_ground_door() {
+    for seed in 0..20 {
+        let v = build(&plan(&[(0, 0, 0)]), &MEDIEVAL, seed);
+        let (door, b) = doors(&v)
+            .into_iter()
+            .find(|(_, b)| b.contains("half=lower"))
+            .unwrap();
+        let toward_house = inward(facing_of(&b));
+        let step = at(&v, door[0] - toward_house[0], 0, door[2] - toward_house[2]);
+        assert!(
+            step.contains("stairs"),
+            "seed {seed}: no step before the door: {step}"
+        );
+        assert_eq!(
+            direction(facing_of(step)),
+            toward_house,
+            "seed {seed}: the step's high side is not toward the house: {step}"
+        );
+    }
 }

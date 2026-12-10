@@ -239,7 +239,15 @@ pub fn roof(job: &Job, volume: &mut Volume) {
                             ("waterlogged", "false"),
                         ],
                     );
-                    volume.set(place(o, plan.axis, t, across, y), stairs);
+                    volume.set(place(o, plan.axis, t, across, y), stairs.clone());
+                    // R-ROOF-FLARE: the eave kicks out one block further and one lower.
+                    if eave && job.palette.flared_eaves {
+                        let out = if across < 0 { across - 1 } else { across + 1 };
+                        let kick = place(o, plan.axis, t, out, y - 1);
+                        if volume.get(kick).is_none() && !job.inside_any_module(kick) {
+                            volume.set(kick, stairs);
+                        }
+                    }
                 }
             }
             volume.set(
@@ -353,6 +361,24 @@ pub fn openings(job: &Job, dice: &mut Dice, volume: &mut Volume) -> Option<(Cell
             );
             volume.set(on_wall(job, cell, side, mid, dy), block);
         }
+        // R-DOOR-STEP: on the ground floor, a step of the foundation's stone before the door,
+        // its high side toward the house.
+        if cell.y == 0 {
+            let step = outside(on_wall(job, cell, side, mid, 0), side);
+            if volume.get(step).is_none() && !job.inside_any_module(step) {
+                let stairs = stairs_of(job.palette.foundation);
+                let block = state(
+                    &stairs,
+                    &[
+                        ("facing", facing(opposite(side))),
+                        ("half", "bottom"),
+                        ("shape", "straight"),
+                        ("waterlogged", "false"),
+                    ],
+                );
+                volume.set(step, block);
+            }
+        }
     }
     let columns: &[i32] = if job.palette.wide_windows {
         &[mid - 1, mid + 1]
@@ -368,6 +394,7 @@ pub fn openings(job: &Job, dice: &mut Dice, volume: &mut Volume) -> Option<(Cell
                 volume.set(on_wall(job, cell, side, t, dy), pane(side));
             }
         }
+        decorate_windows(job, cell, side, columns, volume);
     }
     let (w, h) = (job.w(), job.h());
     for &cell in &job.house.tops {
@@ -390,6 +417,81 @@ pub fn openings(job: &Job, dice: &mut Dice, volume: &mut Volume) -> Option<(Cell
         }
     }
     door
+}
+
+fn opposite(side: Face) -> Face {
+    match side {
+        Face::NegZ => Face::PosZ,
+        Face::PosZ => Face::NegZ,
+        Face::NegX => Face::PosX,
+        Face::PosX => Face::NegX,
+        Face::PosY => Face::NegY,
+        Face::NegY => Face::PosY,
+    }
+}
+
+/// The stairs made of a foundation stone.
+fn stairs_of(stone: &str) -> String {
+    match stone {
+        "stone_bricks" => "stone_brick_stairs".into(),
+        "mossy_stone_bricks" => "mossy_stone_brick_stairs".into(),
+        other => format!("{other}_stairs"),
+    }
+}
+
+/// R-SHUTTERS and R-FLOWERBOX: open shutters on both sides of the window outside, and under it
+/// a shelf (a top-half trapdoor) with a potted flower in front of the lower panes. Only where
+/// the outside is free.
+fn decorate_windows(job: &Job, cell: Cell, side: Face, columns: &[i32], volume: &mut Volume) {
+    let free =
+        |at: [i32; 3], volume: &Volume| volume.get(at).is_none() && !job.inside_any_module(at);
+    let trapdoor = format!("{}_trapdoor", job.palette.wood);
+    let (lo, hi) = (columns[0] - 1, columns[columns.len() - 1] + 1);
+    if job.palette.shutters {
+        for t in [lo, hi] {
+            for dy in [2, 3] {
+                let at = outside(on_wall(job, cell, side, t, dy), side);
+                if free(at, volume) {
+                    let shutter = state(
+                        &trapdoor,
+                        &[
+                            ("facing", facing(side)),
+                            ("half", "bottom"),
+                            ("open", "true"),
+                            ("powered", "false"),
+                            ("waterlogged", "false"),
+                        ],
+                    );
+                    volume.set(at, shutter);
+                }
+            }
+        }
+    }
+    if job.palette.flower_boxes {
+        for &t in columns {
+            let shelf = outside(on_wall(job, cell, side, t, 1), side);
+            let pot = outside(on_wall(job, cell, side, t, 2), side);
+            if free(shelf, volume) && free(pot, volume) {
+                let board = state(
+                    &trapdoor,
+                    &[
+                        ("facing", facing(side)),
+                        ("half", "top"),
+                        ("open", "false"),
+                        ("powered", "false"),
+                        ("waterlogged", "false"),
+                    ],
+                );
+                volume.set(shelf, board);
+                let flower = [
+                    "potted_red_tulip",
+                    "potted_azure_bluet",
+                    "potted_cornflower",
+                ][(t as usize) % 3];
+                volume.set(pot, state(flower, &[]));
+            }
+        }
+    }
 }
 
 /// A chimney through the roof of one top module, for some houses.

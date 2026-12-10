@@ -8,7 +8,27 @@ use hata_gen::Volume;
 use crate::scene::{Instance, Scene, linear, rgba};
 
 /// The colour of a block by its id (without the namespace), and whether light shows through.
+/// Stairs take the colour of the block they are made of (`stone_brick_stairs` → `stone_bricks`).
 fn colour(name: &str) -> (u32, f32) {
+    if let Some(base) = name.strip_suffix("_stairs") {
+        for material in [
+            base.to_owned(),
+            format!("{base}s"),
+            format!("{base}_planks"),
+        ] {
+            let found = block_colour(&material);
+            if found.0 != MISSING {
+                return found;
+            }
+        }
+    }
+    block_colour(name)
+}
+
+/// What a block without a colour shows as: loud, so it is noticed.
+const MISSING: u32 = 0xff00ff;
+
+fn block_colour(name: &str) -> (u32, f32) {
     let wood = |species: &str| match species {
         "spruce" => 0x6e5232,
         "dark_oak" => 0x46301a,
@@ -29,20 +49,19 @@ fn colour(name: &str) -> (u32, f32) {
         n if n.ends_with("_planks") || n.ends_with("_door") || n.ends_with("_trapdoor") => {
             (wood(species.unwrap_or("oak")), 1.0)
         }
-        n if n.ends_with("_stairs") && species.is_some() => (wood(species.unwrap_or("oak")), 1.0),
         "stone_bricks" => (0x7b7b7b, 1.0),
         "cobblestone" => (0x6f6f6f, 1.0),
         "mossy_stone_bricks" => (0x6b7a5a, 1.0),
         "white_terracotta" => (0xd2b3a2, 1.0),
         "calcite" => (0xdfe0dc, 1.0),
         "smooth_quartz" => (0xebe5dd, 1.0),
-        "deepslate_tiles" | "deepslate_tile_stairs" => (0x38383c, 1.0),
-        "bricks" | "brick_stairs" => (0x955a4c, 1.0),
+        "deepslate_tiles" => (0x38383c, 1.0),
+        "bricks" => (0x955a4c, 1.0),
         "glass_pane" | "glass" => (0xb4d8ec, 0.45),
         "barrel" => (0x7a5a36, 1.0),
         "oak_leaves" => (0x4c7a2a, 1.0),
         n if n.starts_with("potted_") => (0xa65a36, 1.0),
-        _ => (0xff00ff, 1.0),
+        _ => (MISSING, 1.0),
     }
 }
 
@@ -137,14 +156,14 @@ mod tests {
             .iter()
             .map(|&(x, y, z)| hata_core::Cell::new(x, y, z))
             .collect();
-        for seed in 0..30 {
+        for seed in 0..60 {
             for (_, state) in hata_gen::build(&plan, &hata_core::style::MEDIEVAL, seed).iter() {
                 let name = state
                     .split('[')
                     .next()
                     .unwrap()
                     .trim_start_matches("minecraft:");
-                assert_ne!(colour(name).0, 0xff00ff, "no colour for {name}");
+                assert_ne!(colour(name).0, MISSING, "no colour for {name}");
             }
         }
     }

@@ -18,6 +18,12 @@ pub struct Palette {
     pub roof_block: &'static str,
     /// Two windows side by side, or one in the middle of a wall.
     pub wide_windows: bool,
+    /// Open wooden shutters beside every window.
+    pub shutters: bool,
+    /// A shelf with a potted flower under every window.
+    pub flower_boxes: bool,
+    /// Eaves that kick out one block further and lower (R-ROOF-FLARE).
+    pub flared_eaves: bool,
 }
 
 const MEDIEVAL_FOUNDATIONS: &[(&str, u32)] = &[
@@ -51,5 +57,8 @@ pub fn palette(style: &Style, dice: &mut Dice) -> Palette {
         roof_stairs,
         roof_block,
         wide_windows: dice.chance(0.5),
+        shutters: dice.chance(0.5),
+        flower_boxes: dice.chance(0.4),
+        flared_eaves: dice.chance(0.5),
     }
 }
