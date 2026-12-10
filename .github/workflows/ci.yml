@@ -40,4 +40,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      # On Linux the GPU tests run on Mesa's software Vulkan (lavapipe), which crashed with
+      # SIGSEGV when several test threads opened wgpu devices at once (runs 48446215905 and
+      # 48447278748; never on Windows or on a real GPU). The editor itself opens one device.
+      - name: Test (Linux, one test thread)
+        if: runner.os == 'Linux'
+        run: cargo test --workspace -- --test-threads=1
+      - name: Test
+        if: runner.os != 'Linux'
+        run: cargo test --workspace
