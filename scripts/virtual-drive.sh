@@ -7,13 +7,18 @@
 #   scripts/virtual-drive.sh <steps-file> [-- editor arguments]
 #
 # Steps, one a line: `sleep SECONDS`, `click X Y` (screen pixels), `wheel X Y N` (N notches
-# down, negative up), `shot FILE.png`. The steps file may be a FIFO, to give steps one by one
+# down, negative up), `key KEYS…` (xdotool key names), `type TEXT`, `shot FILE.png`. The steps file may be a FIFO, to give steps one by one
 # after looking at the shots; the session ends when it closes. The editor
 # binary is target/debug/hata or $HATA_BIN; its environment is yours (so XDG_DATA_HOME and the
 # like can point it at a test folder). Everything started here is stopped at the end.
 #
 # KWin asks before an X11 client may inject input. The private session reads its own KWin
 # settings, which allow it without asking; your real settings are not touched.
+#
+# The program gets an empty XDG_RUNTIME_DIR of its own: with WAYLAND_DISPLAY unset, libwayland
+# falls back to `wayland-0` there, which in your runtime folder is your real desktop (SDL did
+# exactly that: Minecraft 26.3 opened its window on the real screen). Here it finds no socket
+# and the program uses the private X11 display.
 set -eu
 steps=$(realpath "$1"); shift
 [ "${1:-}" = "--" ] && shift
@@ -32,10 +37,12 @@ unset DISPLAY
 exec dbus-run-session -- sh -c '
   # KWin starts the launcher once Xwayland is up, with DISPLAY set to it.
   launcher=$(mktemp)
+  app_runtime=$(mktemp -d)
+  chmod 700 "$app_runtime"
   cat > "$launcher" <<EOF
 #!/bin/sh
 echo "\$DISPLAY" > "$envfile"
-exec env -u WAYLAND_DISPLAY "$bin" $args
+exec env -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$app_runtime" SDL_VIDEODRIVER=x11 "$bin" $args
 EOF
   chmod +x "$launcher"
   env -u WAYLAND_DISPLAY -u DISPLAY XDG_CONFIG_HOME="$kwin_config" kwin_wayland --virtual \
@@ -45,8 +52,11 @@ EOF
   i=0; while [ ! -s "$envfile" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done
   display=$(cat "$envfile")
   [ -n "$display" ] || { echo "Xwayland did not start" >&2; kill $kwin; exit 1; }
-  while read -r verb a b c; do
+  while read -r verb rest; do
+    set -- $rest; a=${1:-}; b=${2:-}; c=${3:-}
     case "$verb" in
+      key) DISPLAY="$display" xdotool key --delay 80 $rest ;;
+      type) DISPLAY="$display" xdotool type --delay 40 "$rest" ;;
       sleep) sleep "$a" ;;
       click) DISPLAY="$display" xdotool mousemove "$a" "$b" sleep 0.2 click 1 ;;
       wheel) button=5; n=$c
@@ -62,7 +72,7 @@ EOF
   kill $kwin 2>/dev/null || true
   i=0; while kill -0 $kwin 2>/dev/null && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done
   kill -9 $kwin 2>/dev/null || true
-  rm -f "$launcher" "$envfile"; rm -rf "$kwin_config"
+  rm -f "$launcher" "$envfile"; rm -rf "$kwin_config" "$app_runtime"
   # Services the private bus started outlive it: stop exactly those whose environment names
   # this bus, and nothing else.
   for p in $(pgrep -u "$(id -u)"); do
