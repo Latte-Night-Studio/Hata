@@ -15,5 +15,13 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 dirs = "7"
 
+[features]
+# A stand-in for GitHub's release API, for tests here and in crates that drive the updater.
+testing = []
+
+[dev-dependencies]
+# The tests use the stand-in; depending on itself with the feature keeps them from being skipped.
+hata-update = { path = ".", features = ["testing"] }
+
 [lints]
 workspace = true

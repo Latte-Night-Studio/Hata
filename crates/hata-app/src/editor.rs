@@ -158,6 +158,7 @@ pub struct Editor {
     render_ms: f32,
     message: Option<SharedString>,
     bench: Option<Bench>,
+    updates: crate::updates::Updates,
 }
 
 impl Editor {
@@ -211,6 +212,7 @@ impl Editor {
             render_ms: 0.0,
             message,
             bench,
+            updates: Default::default(),
         }
     }
 
@@ -534,6 +536,9 @@ impl Editor {
             .flex_col()
             .gap_1p5()
             .p_4()
+            // Taller than a small window: it scrolls rather than cuts off.
+            .id("panel")
+            .overflow_y_scroll()
             .bg(rgb(Theme::PANEL))
             .text_color(rgb(Theme::TEXT))
             .text_sm()
@@ -602,6 +607,8 @@ impl Editor {
                     .text_color(rgb(Theme::MUTED))
                     .child(self.path.display().to_string()),
             )
+            .child(heading("ОНОВЛЕННЯ"))
+            .child(self.updates_section(cx))
             .child(heading("КЕРУВАННЯ"))
             .child(hint("ЛКМ", "поставити / стерти"))
             .child(hint("ЛКМ, протяг", "ряд на тому ж рівні"))
@@ -668,6 +675,191 @@ impl Editor {
     }
 }
 
+impl Editor {
+    /// List the releases, off the window's thread.
+    fn check_updates(&mut self, cx: &mut Context<Self>) {
+        if self.updates.busy.is_some() {
+            return;
+        }
+        self.updates.busy = Some("Перевіряю…".into());
+        cx.notify();
+        let place = self.updates.place.clone();
+        cx.spawn(async move |this, cx| {
+            let listed = cx
+                .background_spawn(async move { crate::updates::list(&place) })
+                .await;
+            let _ = this.update(cx, |editor, cx| {
+                let updates = &mut editor.updates;
+                updates.busy = None;
+                updates.checked = true;
+                match listed {
+                    Ok(rows) => updates.rows = rows,
+                    Err(e) => updates.message = Some(format!("Не вдалося: {e}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Install a version beside the others and make it current; a restart opens it.
+    fn install_version(&mut self, version: semver::Version, cx: &mut Context<Self>) {
+        if self.updates.busy.is_some() {
+            return;
+        }
+        self.updates.busy = Some(format!("Встановлюю {version}…").into());
+        self.updates.message = None;
+        cx.notify();
+        let place = self.updates.place.clone();
+        cx.spawn(async move |this, cx| {
+            let wanted = version.clone();
+            let done = cx
+                .background_spawn(async move {
+                    crate::updates::install_and_use(&place, &wanted)?;
+                    crate::updates::list(&place)
+                })
+                .await;
+            let _ = this.update(cx, |editor, cx| {
+                let updates = &mut editor.updates;
+                updates.busy = None;
+                match done {
+                    Ok(rows) => {
+                        updates.rows = rows;
+                        updates.message = Some(format!("{version} встановлено й вибрано.").into());
+                        updates.restart_into = Some(version);
+                    }
+                    Err(e) => updates.message = Some(format!("Не встановлено: {e}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Start the current version with this project, then quit. Unsaved work is saved first.
+    fn restart_into_current(&mut self, cx: &mut Context<Self>) {
+        if self.doc_revision != self.saved {
+            self.save();
+            if self.doc_revision != self.saved {
+                // The save failed and said why in the status line.
+                cx.notify();
+                return;
+            }
+        }
+        let Some(program) = crate::updates::current_program(&self.updates.place) else {
+            self.updates.message = Some("Поточна версія не знайдена на диску.".into());
+            cx.notify();
+            return;
+        };
+        let args = [self.path.display().to_string()];
+        match hata_update::launch::start(&program, &args) {
+            Ok(()) => cx.quit(),
+            Err(e) => {
+                self.updates.message = Some(format!("Не запустилася: {e}").into());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Keep the GitHub token that is on the clipboard. It is never shown.
+    fn token_from_clipboard(&mut self, cx: &mut Context<Self>) {
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        self.updates.message = Some(match crate::updates::save_token(&text) {
+            Ok(path) => format!("Токен збережено: {}", path.display()).into(),
+            Err(e) => format!("Токен не збережено: {e}").into(),
+        });
+        cx.notify();
+    }
+
+    fn updates_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let updates = &self.updates;
+        let idle = updates.busy.is_none();
+        let small = |text: SharedString| div().text_xs().text_color(rgb(Theme::MUTED)).child(text);
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(small(format!("Ця версія: {}", hata_update::VERSION).into()))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        plain_button("updates-check", "Перевірити", idle)
+                            .debug_selector(|| "updates-check".into())
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.check_updates(cx)),
+                            ),
+                    )
+                    .child(
+                        plain_button("updates-token", "Токен з буфера", true).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.token_from_clipboard(cx)
+                            }),
+                        ),
+                    ),
+            );
+        if let Some(busy) = &updates.busy {
+            section = section.child(small(busy.clone()));
+        }
+        if let Some(message) = &updates.message {
+            section = section.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(Theme::WARN))
+                    .child(message.clone()),
+            );
+        }
+        if updates.checked && updates.rows.is_empty() {
+            section = section.child(small("Релізів ще немає.".into()));
+        }
+        for (i, row) in updates.rows.iter().enumerate() {
+            let label = format!("{} · {}", row.version, row.channel);
+            let line = div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .gap_2()
+                .child(div().text_xs().text_color(rgb(Theme::TEXT)).child(label));
+            let line = if row.current {
+                line.child(small("поточна".into()))
+            } else if row.installable || row.installed {
+                let version = row.version.clone();
+                let action = if row.installed {
+                    "Вибрати"
+                } else {
+                    "Встановити"
+                };
+                line.child(
+                    plain_button(("update-row", i), action, idle)
+                        .debug_selector(move || format!("update-row-{i}"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.install_version(version.clone(), cx)
+                        })),
+                )
+            } else {
+                line.child(small(row.why.clone().unwrap_or_default().into()))
+            };
+            section = section.child(line);
+        }
+        if let Some(version) = &updates.restart_into {
+            section = section.child(
+                plain_button("updates-restart", "Перезапустити", idle)
+                    .debug_selector(|| "updates-restart".into())
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.restart_into_current(cx)),
+                    ),
+            );
+            section = section.child(small(format!("Відкриє {version} з цим проєктом.").into()));
+        }
+        section
+    }
+}
+
 fn style_name(id: &str) -> &str {
     match id {
         "medieval" => "Medieval",
@@ -702,7 +894,11 @@ fn tool_button(
         .child(key)
 }
 
-fn plain_button(id: &'static str, label: &'static str, enabled: bool) -> Stateful<gpui::Div> {
+fn plain_button(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    enabled: bool,
+) -> Stateful<gpui::Div> {
     div()
         .id(id)
         .px_3()
@@ -904,5 +1100,97 @@ mod tests {
             modules(&editor, cx)
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Run the window until `done` holds for the editor; background work runs meanwhile.
+    fn wait_until(
+        editor: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+        done: impl Fn(&Editor) -> bool,
+    ) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if editor.read_with(cx, |e, _| done(e)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the editor never reached the expected state");
+    }
+
+    fn click_on(cx: &mut VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no element {selector}"));
+        let at = bounds.center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.simulate_click(at, Modifiers::default());
+    }
+
+    #[test]
+    fn the_updates_section_lists_installs_and_chooses_any_version_through_clicks() {
+        use hata_update::store::Store;
+        use hata_update::testing::{FakeGitHub, KEY, Planted, REPO};
+        let fake =
+            FakeGitHub::start(&[Planted::new("0.1.0-alpha.1"), Planted::new("0.1.0-alpha.2")]);
+        let data = std::env::temp_dir().join(format!("hata-editor-updates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let place = crate::updates::Place {
+            api: fake.api.clone(),
+            repo: REPO.into(),
+            data: Some(data.clone()),
+            keys: Some(vec![KEY.into()]),
+        };
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let project = data.join("project.json");
+        let (editor, cx) = app.add_window_view(move |window, cx| {
+            let mut editor = Editor::new(project, None, window, cx);
+            editor.updates.place = place;
+            editor
+        });
+        let version = |s: &str| semver::Version::parse(s).unwrap();
+
+        click_on(cx, "updates-check");
+        wait_until(&editor, cx, |e| {
+            e.updates.checked && e.updates.busy.is_none()
+        });
+        let rows = editor.read_with(cx, |e, _| e.updates.rows.clone());
+        let listed: Vec<String> = rows.iter().map(|r| r.version.to_string()).collect();
+        assert_eq!(listed, ["0.1.0-alpha.2", "0.1.0-alpha.1"]);
+        assert!(
+            rows.iter()
+                .all(|r| r.installable && !r.installed && !r.current)
+        );
+
+        // Any alpha, not only the newest: the older one, second in the list.
+        click_on(cx, "update-row-1");
+        wait_until(&editor, cx, |e| {
+            e.updates.busy.is_none() && e.updates.restart_into.is_some()
+        });
+        let store = Store::existing(data.clone()).expect("a store was made");
+        assert_eq!(store.current(), Some(version("0.1.0-alpha.1")));
+        let program = store.run_path(&version("0.1.0-alpha.1")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(program).unwrap(),
+            "editor 0.1.0-alpha.1"
+        );
+        draw(cx);
+        assert!(
+            cx.debug_bounds("updates-restart").is_some(),
+            "no restart offered"
+        );
+        let rows = editor.read_with(cx, |e, _| e.updates.rows.clone());
+        assert!(rows[1].current && rows[1].installed && !rows[0].installed);
+
+        // The newer one next; the older stays installed for going back.
+        click_on(cx, "update-row-0");
+        wait_until(&editor, cx, |e| {
+            e.updates.busy.is_none() && e.updates.restart_into == Some(version("0.1.0-alpha.2"))
+        });
+        assert_eq!(store.current(), Some(version("0.1.0-alpha.2")));
+        assert!(store.run_path(&version("0.1.0-alpha.1")).is_some());
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

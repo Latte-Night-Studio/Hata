@@ -2542,6 +2542,7 @@ name = "hata-update"
 version = "0.1.0-alpha.1"
 dependencies = [
  "dirs 7.0.0",
+ "hata-update",
  "semver",
  "serde",
  "serde_json",

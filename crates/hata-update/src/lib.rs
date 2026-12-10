@@ -12,6 +12,8 @@ pub mod launch;
 pub mod manifest;
 pub mod platform;
 pub mod store;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod token;
 mod updater;
 

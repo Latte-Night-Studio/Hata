@@ -97,3 +97,13 @@ pub fn forward(program: &Path, args: &[String]) -> Option<i32> {
         }
     }
 }
+
+/// Start `program` with `args` as a forwarded copy and return at once: for a running editor
+/// that restarts into another version and then quits.
+pub fn start(program: &Path, args: &[String]) -> std::io::Result<()> {
+    std::process::Command::new(program)
+        .args(args)
+        .env(LAUNCHED_ENV, "1")
+        .spawn()
+        .map(drop)
+}

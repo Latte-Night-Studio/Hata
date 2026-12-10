@@ -5,6 +5,7 @@
 //! the camera turns, prints JSON and quits (`--blocks N` shows a field of N cubes instead).
 
 mod editor;
+mod updates;
 
 use std::path::PathBuf;
 
