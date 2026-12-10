@@ -28,7 +28,12 @@ readback.
 | WGPUI 0.4.1 | 100 000 blocks | 16.55 / 17.87 | 1.70 / 2.89 |
 
 Both hold 60 fps here; WGPUI's 3D costs a half to a third, with no copy through the CPU. Not
-measured: GPUI's own upload of the image (inside its frame), HiDPI sizes, Windows.
+measured: GPUI's own upload of the image (inside its frame), HiDPI sizes.
+
+Windows 11, Radeon Vega 8 (Vulkan), same benchmark: GPUI held 16.66 / 17.86 ms intervals with
+a 7.52 ms 3D frame (readback included). The WGPUI spike drew correctly but **did not animate**:
+`request_animation_frame` gave no steady stream of frames (the camera barely turned in 12 s), so
+no timing could be taken. Not investigated; it decides nothing until it is understood.
 
 Found on the way: WGPUI composites surfaces as stored bytes into a non-sRGB swapchain, so an
 sRGB surface came out too dark; the renderer now encodes sRGB itself for such targets.
