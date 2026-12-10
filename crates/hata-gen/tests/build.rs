@@ -912,3 +912,75 @@ fn r_roof_eave_a_roof_never_reaches_into_another_module() {
         }
     }
 }
+
+#[test]
+fn r_rebuild_a_change_rebuilds_only_the_houses_it_touches() {
+    use hata_gen::Builder;
+    let fresh = |p: &Plan, seed: u64, rerolls: &Rerolls| build_town(p, &MEDIEVAL, seed, rerolls);
+    let none = Rerolls::new();
+    // Three houses far apart: a row of two at x 0…1, lone ones at x 6 and x 12.
+    let mut cells = vec![(0, 0, 0), (1, 0, 0), (6, 0, 0), (12, 0, 0)];
+    let mut b = Builder::default();
+    let v = b.build(&plan(&cells), &MEDIEVAL, 3, &none);
+    assert_eq!(v, fresh(&plan(&cells), 3, &none));
+    assert_eq!(b.houses_built(), 3);
+    // Nothing changed: nothing built.
+    assert_eq!(b.build(&plan(&cells), &MEDIEVAL, 3, &none), v);
+    assert_eq!(b.houses_built(), 3);
+    // A module on top of the first house: only that house again.
+    cells.push((0, 1, 0));
+    let p = plan(&cells);
+    assert_eq!(b.build(&p, &MEDIEVAL, 3, &none), fresh(&p, 3, &none));
+    assert_eq!(b.houses_built(), 4);
+    // A reroll of the house at x 6: only it.
+    let rerolled = Rerolls::from([(Cell::new(6, 0, 0), 1)]);
+    assert_eq!(
+        b.build(&p, &MEDIEVAL, 3, &rerolled),
+        fresh(&p, 3, &rerolled)
+    );
+    assert_eq!(b.houses_built(), 5);
+    // A new lone module two cells from the house at x 12 (where its door looks for open
+    // ground): the new house, and that house, which may now face elsewhere.
+    cells.push((14, 0, 0));
+    let p = plan(&cells);
+    assert_eq!(
+        b.build(&p, &MEDIEVAL, 3, &rerolled),
+        fresh(&p, 3, &rerolled)
+    );
+    assert_eq!(b.houses_built(), 7);
+    // Another seed: every house.
+    assert_eq!(
+        b.build(&p, &MEDIEVAL, 4, &rerolled),
+        fresh(&p, 4, &rerolled)
+    );
+    assert_eq!(b.houses_built(), 11);
+    // It keeps only the houses of the last town, not every house it ever built.
+    assert_eq!(b.houses_stored(), 4);
+    let fewer = plan(&[(0, 0, 0)]);
+    assert_eq!(
+        b.build(&fewer, &MEDIEVAL, 4, &rerolled),
+        fresh(&fewer, 4, &rerolled)
+    );
+    assert_eq!(b.houses_stored(), 1);
+}
+
+#[test]
+fn r_rebuild_where_two_houses_meet_the_later_one_wins() {
+    // An «Г» along Z and a module touching it only at a corner: their roof overhangs cross at
+    // (6, 7, 14), outside both. The houses go in order of their first modules, (0,0,0) first.
+    let both = build(&plan(&[(0, 0, 0), (0, 0, 1), (1, 0, 2)]), &MEDIEVAL, 0);
+    let first = build(&plan(&[(0, 0, 0), (0, 0, 1)]), &MEDIEVAL, 0);
+    let second = build(&plan(&[(1, 0, 2)]), &MEDIEVAL, 0);
+    let what = |b: &str| (name(b).to_owned(), facing_of(b).to_owned());
+    let (f, s) = (at(&first, 6, 7, 14), at(&second, 6, 7, 14));
+    assert_ne!(
+        what(f),
+        what(s),
+        "both houses put a block there, different ones"
+    );
+    assert_eq!(
+        what(at(&both, 6, 7, 14)),
+        what(s),
+        "the later house's block stands"
+    );
+}

@@ -15,7 +15,10 @@ pub use palette::{Palette, palette};
 pub use roof::{RoofProfile, stair_shapes};
 pub use volume::{Volume, state};
 
-use hata_core::{Plan, Rerolls, Style};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use hata_core::{Cell, Plan, Rerolls, Style};
 
 use crate::{House, ModuleFrame, houses, measure};
 
@@ -29,16 +32,20 @@ pub struct Context<'a> {
     pub seed: u64,
 }
 
+/// The rerolls counted on a house's modules.
+fn reroll_count(rerolls: &Rerolls, house: &House) -> u64 {
+    house
+        .modules
+        .iter()
+        .map(|c| u64::from(rerolls.get(c).copied().unwrap_or(0)))
+        .fold(0u64, u64::wrapping_add)
+}
+
 /// The dice of one house: from the town's seed and the house's first module, rolled on by the
 /// rerolls counted on its modules (R-SEED, R-REROLL).
 fn house_dice(seed: u64, rerolls: &Rerolls, house: &House) -> Dice {
     let first = house.modules[0];
-    let times = house
-        .modules
-        .iter()
-        .map(|c| u64::from(rerolls.get(c).copied().unwrap_or(0)))
-        .fold(0u64, u64::wrapping_add);
-    Dice::new(seed, [first.x, first.y, first.z]).rerolled(times)
+    Dice::new(seed, [first.x, first.y, first.z]).rerolled(reroll_count(rerolls, house))
 }
 
 /// What every house of the plan looks like, in the order of [`houses`]: the palette
@@ -66,30 +73,119 @@ pub fn build(plan: &Plan, style: &Style, seed: u64) -> Volume {
 
 /// Build every house of the plan from the town's seed and the rerolls of single houses.
 pub fn build_town(plan: &Plan, style: &Style, seed: u64, rerolls: &Rerolls) -> Volume {
-    let houses = houses(plan);
-    let frames = measure(plan);
-    let cx = Context {
-        plan,
-        style,
-        houses: &houses,
-        frames: &frames,
-        seed,
-    };
-    let mut volume = Volume::default();
-    for house in &houses {
-        let mut dice = house_dice(seed, rerolls, house);
-        let palette = palette(style, &mut dice);
-        let job = passes::Job {
-            cx: &cx,
-            house,
-            palette: &palette,
-        };
-        passes::shell(&job, &mut volume);
-        roof::roof(&job, &mut dice, &mut volume);
-        let door = passes::openings(&job, &mut dice, &mut volume);
-        passes::chimney(&job, &mut dice, &mut volume);
-        passes::extras(&job, door, &mut dice, &mut volume);
+    Builder::default().build(plan, style, seed, rerolls)
+}
+
+/// How far, in modules, a house looks at the plan around it: doors keep two modules of open
+/// ground, eaves and extras reach into the next cell.
+const REACH: i32 = 2;
+
+/// Everything a house's blocks depend on (R-REBUILD): its modules, the modules of the plan within
+/// its reach, the style, the seed and its reroll count.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct HouseKey {
+    style: &'static str,
+    seed: u64,
+    rerolls: u64,
+    modules: Vec<Cell>,
+    around: Vec<Cell>,
+}
+
+impl HouseKey {
+    fn of(plan: &Plan, style: &Style, seed: u64, rerolls: &Rerolls, house: &House) -> Self {
+        let own: BTreeSet<Cell> = house.modules.iter().copied().collect();
+        let mut around = BTreeSet::new();
+        for m in &house.modules {
+            for dx in -REACH..=REACH {
+                for dz in -REACH..=REACH {
+                    for dy in -1..=1 {
+                        let c = Cell::new(m.x + dx, m.y + dy, m.z + dz);
+                        if !own.contains(&c) && plan.contains(c) {
+                            around.insert(c);
+                        }
+                    }
+                }
+            }
+        }
+        HouseKey {
+            style: style.id,
+            seed,
+            rerolls: reroll_count(rerolls, house),
+            modules: house.modules.clone(),
+            around: around.into_iter().collect(),
+        }
     }
-    roof::stair_shapes(&mut volume);
+}
+
+/// Builds towns house by house and keeps each house's blocks, so a change rebuilds only the
+/// houses it touches (R-REBUILD). Houses are built each into its own volume and laid together
+/// in the order of [`houses`], a later one over an earlier one where they overlap; then every
+/// stair takes its shape from its neighbours.
+#[derive(Debug, Default)]
+pub struct Builder {
+    cache: HashMap<HouseKey, Arc<Volume>>,
+    built: usize,
+}
+
+impl Builder {
+    /// How many houses this builder has built (not taken from its store) so far.
+    pub fn houses_built(&self) -> usize {
+        self.built
+    }
+
+    /// How many houses it keeps: those of the last town it built.
+    pub fn houses_stored(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// The town's blocks, as [`build_town`] gives them; houses unchanged since the last call
+    /// are not built again. Houses no longer in the town are forgotten.
+    pub fn build(&mut self, plan: &Plan, style: &Style, seed: u64, rerolls: &Rerolls) -> Volume {
+        let houses = houses(plan);
+        let frames = measure(plan);
+        let cx = Context {
+            plan,
+            style,
+            houses: &houses,
+            frames: &frames,
+            seed,
+        };
+        let mut kept = HashMap::new();
+        let mut volume = Volume::default();
+        for house in &houses {
+            let key = HouseKey::of(plan, style, seed, rerolls, house);
+            let blocks = match self.cache.remove(&key) {
+                Some(blocks) => blocks,
+                None => {
+                    self.built += 1;
+                    Arc::new(build_house(&cx, rerolls, house))
+                }
+            };
+            for (at, state) in blocks.iter() {
+                volume.set(at, state.to_owned());
+            }
+            kept.insert(key, blocks);
+        }
+        self.cache = kept;
+        roof::stair_shapes(&mut volume);
+        volume
+    }
+}
+
+/// One house's blocks, built on their own: the passes read only this house's blocks and the plan.
+fn build_house(cx: &Context, rerolls: &Rerolls, house: &House) -> Volume {
+    let mut volume = Volume::default();
+    let mut dice = house_dice(cx.seed, rerolls, house);
+    let palette = palette(cx.style, &mut dice);
+    let job = passes::Job {
+        cx,
+        house,
+        palette: &palette,
+    };
+    passes::shell(&job, &mut volume);
+    roof::roof(&job, &mut dice, &mut volume);
+    let door = passes::openings(&job, &mut dice, &mut volume);
+    passes::chimney(&job, &mut dice, &mut volume);
+    passes::extras(&job, door, &mut dice, &mut volume);
     volume
 }

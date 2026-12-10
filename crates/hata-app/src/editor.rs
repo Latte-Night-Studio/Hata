@@ -193,6 +193,8 @@ pub struct Editor {
     textures: Option<Textures>,
     /// What the house view wears, for the panel.
     looks_from: SharedString,
+    /// Keeps every house's blocks, so an edit rebuilds only the houses it touches.
+    builder: hata_gen::Builder,
 }
 
 /// The user's Minecraft jar opened for its textures, and a line saying what the view wears.
@@ -276,6 +278,7 @@ impl Editor {
             view: View::Frame,
             textures,
             looks_from,
+            builder: hata_gen::Builder::default(),
         }
     }
 
@@ -557,7 +560,7 @@ impl Editor {
                 frame_scene(&plan, style, &hata_gen::measure(&plan), &rises, &self.ghost)
             }
             View::House => {
-                let volume = hata_gen::build_town(&plan, style, seed, rerolls);
+                let volume = self.builder.build(&plan, style, seed, rerolls);
                 let mut scene = match &mut self.textures {
                     Some(textures) => {
                         let scene = textured_block_scene(&volume, textures);
@@ -1042,7 +1045,9 @@ impl Editor {
     /// Build the houses and write them as a Sponge v3 schematic beside the project.
     fn export(&mut self, cx: &mut Context<Self>) {
         let doc = &self.doc;
-        let volume = hata_gen::build_town(doc.plan(), doc.style(), doc.seed(), doc.rerolls());
+        let volume = self
+            .builder
+            .build(doc.plan(), doc.style(), doc.seed(), doc.rerolls());
         let path = self.export_path();
         let written = hata_export::schem::Schematic::from_volume(
             &volume,
