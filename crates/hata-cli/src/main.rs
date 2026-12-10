@@ -85,7 +85,7 @@ fn render(path: &str, out: &str, args: &[String]) -> Result<serde_json::Value> {
     }
     camera.frame(doc.plan(), doc.style());
     let scene = if args.iter().any(|a| a == "--house") {
-        let seed = option::<u64>(args, "--seed")?.unwrap_or(0);
+        let seed = option::<u64>(args, "--seed")?.unwrap_or(doc.seed());
         let volume = hata_gen::build(doc.plan(), doc.style(), seed);
         if let Some((lo, hi)) = volume.bounds() {
             let v = |p: [i32; 3]| glam::Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);

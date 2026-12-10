@@ -1,3 +1,4 @@
+use crate::command::Town;
 use crate::{Command, CommandError, Plan, Project, ProjectError, Style, style};
 
 /// A plan with its history. Every change goes through [`Document::execute`], so undo, redo,
@@ -5,7 +6,7 @@ use crate::{Command, CommandError, Plan, Project, ProjectError, Style, style};
 #[derive(Clone, Debug)]
 pub struct Document {
     style: &'static Style,
-    plan: Plan,
+    town: Town,
     done: Vec<Command>,
     undone: Vec<Command>,
 }
@@ -14,7 +15,7 @@ impl Document {
     pub fn new(style: &'static Style) -> Self {
         Document {
             style,
-            plan: Plan::default(),
+            town: Town::default(),
             done: Vec::new(),
             undone: Vec::new(),
         }
@@ -25,7 +26,12 @@ impl Document {
     }
 
     pub fn plan(&self) -> &Plan {
-        &self.plan
+        &self.town.plan
+    }
+
+    /// The seed the houses are built from: 0, then whatever the last reseed set.
+    pub fn seed(&self) -> u64 {
+        self.town.seed
     }
 
     /// The commands that made the plan, oldest first.
@@ -43,7 +49,7 @@ impl Document {
 
     /// Apply a command and record it. A new command drops what was undone.
     pub fn execute(&mut self, command: Command) -> Result<(), CommandError> {
-        command.apply(&mut self.plan, self.style)?;
+        command.apply(&mut self.town, self.style)?;
         self.done.push(command);
         self.undone.clear();
         Ok(())
@@ -55,7 +61,7 @@ impl Document {
         };
         command
             .inverse()
-            .apply(&mut self.plan, self.style)
+            .apply(&mut self.town, self.style)
             .expect("the inverse of an applied command applies");
         self.undone.push(command);
         true
@@ -66,7 +72,7 @@ impl Document {
             return false;
         };
         command
-            .apply(&mut self.plan, self.style)
+            .apply(&mut self.town, self.style)
             .expect("an undone command applies again");
         self.done.push(command);
         true

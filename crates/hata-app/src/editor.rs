@@ -16,11 +16,13 @@ use gpui::{
 use hata_core::{
     Document, Hit, Plan, Project, Ray, Stroke, Tool, pick, pick_at_level, plane_cell, style,
 };
-use hata_render::{Camera, Ghost, Renderer, block_field, frame_scene};
+use hata_render::{Camera, Ghost, Renderer, block_field, block_scene, frame_scene};
 
 actions!(
     hata,
-    [ToolBuild, ToolErase, Undo, Redo, Save, FrameAll, Cancel]
+    [
+        ToolBuild, ToolErase, Undo, Redo, Save, FrameAll, Cancel, ToggleView, Reroll, Export
+    ]
 );
 
 /// The key context the editor's bindings are scoped to.
@@ -41,6 +43,9 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("f", FrameAll, context),
         KeyBinding::new("home", FrameAll, context),
         KeyBinding::new("escape", Cancel, context),
+        KeyBinding::new("v", ToggleView, context),
+        KeyBinding::new("r", Reroll, context),
+        KeyBinding::new("ctrl-e", Export, context),
     ]);
 }
 
@@ -65,6 +70,15 @@ impl Theme {
     const ERASE: u32 = 0xff6a5f;
     const ON_ACCENT: u32 = 0x10241d;
     const WARN: u32 = 0xffc46b;
+}
+
+/// What the 3D view shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    /// The modules as boxes of beams, with the roofs they will get.
+    Frame,
+    /// The houses built from blocks.
+    House,
 }
 
 /// `--bench`: the camera turns a little every frame, the frames are timed, and the editor
@@ -159,6 +173,7 @@ pub struct Editor {
     message: Option<SharedString>,
     bench: Option<Bench>,
     updates: crate::updates::Updates,
+    view: View,
 }
 
 impl Editor {
@@ -213,6 +228,7 @@ impl Editor {
             message,
             bench,
             updates: Default::default(),
+            view: View::Frame,
         }
     }
 
@@ -424,7 +440,17 @@ impl Editor {
                 return block_field(n).0;
             }
             let plan = self.shown_plan();
-            frame_scene(&plan, style, &hata_gen::measure(&plan), self.ghost)
+            match self.view {
+                View::Frame => frame_scene(&plan, style, &hata_gen::measure(&plan), self.ghost),
+                View::House => {
+                    let mut scene = block_scene(&hata_gen::build(&plan, style, self.doc.seed()));
+                    // The brush's preview shows over the blocks too.
+                    let ghost = frame_scene(&Plan::default(), style, &[], self.ghost);
+                    scene.opaque.extend(ghost.opaque);
+                    scene.translucent.extend(ghost.translucent);
+                    scene
+                }
+            }
         });
         let Ok(renderer) = &mut self.renderer else {
             return None;
@@ -579,6 +605,8 @@ impl Editor {
                 h = style.module_height,
                 r = style.roof.rise
             )))
+            .child(heading("ВИГЛЯД І ЕКСПОРТ"))
+            .child(self.view_section(cx))
             .child(heading("ІСТОРІЯ"))
             .child(
                 div()
@@ -616,6 +644,8 @@ impl Editor {
             .child(hint("СКМ / Shift+ПКМ", "зсунути"))
             .child(hint("Коліщатко", "наблизити"))
             .child(hint("F", "показати все"))
+            .child(hint("V / R", "вигляд / кубики"))
+            .child(hint("Ctrl+E", "експорт .schem"))
             .child(hint("Ctrl+Z", "скасувати"))
             .child(hint("Ctrl+Y", "повернути"))
             .child(hint("Ctrl+S", "зберегти"))
@@ -860,6 +890,106 @@ impl Editor {
     }
 }
 
+impl Editor {
+    /// Start in this view.
+    pub fn show(&mut self, view: View) {
+        self.view = view;
+        self.changed();
+    }
+
+    fn toggle_view(&mut self, cx: &mut Context<Self>) {
+        self.view = match self.view {
+            View::Frame => View::House,
+            View::House => View::Frame,
+        };
+        self.changed();
+        cx.notify();
+    }
+
+    /// Roll the town's dice again: a command, so undo brings the old houses back.
+    fn reroll(&mut self, cx: &mut Context<Self>) {
+        let from = self.doc.seed();
+        let to = from.wrapping_add(1);
+        match self.doc.execute(hata_core::Command::Reseed { from, to }) {
+            Ok(()) => self.message = Some(format!("Кубики перекинуто: seed {to}.").into()),
+            Err(e) => self.message = Some(format!("Не перекинуто: {e}").into()),
+        }
+        self.doc_changed();
+        cx.notify();
+    }
+
+    /// Where an export of this project goes: beside the project file, as `.schem`.
+    fn export_path(&self) -> PathBuf {
+        self.path.with_extension("schem")
+    }
+
+    /// Build the houses and write them as a Sponge v3 schematic beside the project.
+    fn export(&mut self, cx: &mut Context<Self>) {
+        let volume = hata_gen::build(self.doc.plan(), self.doc.style(), self.doc.seed());
+        let path = self.export_path();
+        let written = hata_export::schem::Schematic::from_volume(
+            &volume,
+            hata_export::schem::DEFAULT_DATA_VERSION,
+        )
+        .map_err(|e| e.to_string())
+        .and_then(|s| {
+            std::fs::write(&path, s.write(hata_export::schem::Format::V3))
+                .map_err(|e| e.to_string())
+        });
+        self.message = Some(match written {
+            Ok(()) => format!("Експортовано {} блоків: {}", volume.len(), path.display()).into(),
+            Err(e) => format!("Не експортовано: {e}").into(),
+        });
+        cx.notify();
+    }
+
+    fn view_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                tool_button(
+                    "view-frame",
+                    "Каркас",
+                    "V",
+                    self.view == View::Frame,
+                    Theme::BUILD,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if this.view != View::Frame {
+                        this.toggle_view(cx)
+                    }
+                })),
+            )
+            .child(
+                tool_button(
+                    "view-house",
+                    "Будинок",
+                    "V",
+                    self.view == View::House,
+                    Theme::BUILD,
+                )
+                .debug_selector(|| "view-house".into())
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if this.view != View::House {
+                        this.toggle_view(cx)
+                    }
+                })),
+            )
+            .child(
+                plain_button("reroll", "Перекинути кубики", true)
+                    .debug_selector(|| "reroll".into())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reroll(cx))),
+            )
+            .child(
+                plain_button("export", "Експорт .schem", true)
+                    .debug_selector(|| "export".into())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.export(cx))),
+            )
+    }
+}
+
 fn style_name(id: &str) -> &str {
     match id {
         "medieval" => "Medieval",
@@ -949,6 +1079,9 @@ impl Render for Editor {
                 this.camera.frame(this.doc.plan(), this.doc.style());
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ToggleView, _, cx| this.toggle_view(cx)))
+            .on_action(cx.listener(|this, _: &Reroll, _, cx| this.reroll(cx)))
+            .on_action(cx.listener(|this, _: &Export, _, cx| this.export(cx)))
             .on_action(cx.listener(|this, _: &Cancel, _, cx| {
                 if this.stroke.take().is_some() {
                     this.changed();
@@ -1192,5 +1325,45 @@ mod tests {
         assert_eq!(store.current(), Some(version("0.1.0-alpha.2")));
         assert!(store.run_path(&version("0.1.0-alpha.1")).is_some());
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_house_view_the_dice_and_the_export_work_from_the_window() {
+        let dir = std::env::temp_dir().join(format!("hata-editor-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = dir.join("town.json");
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (editor, cx) = app.add_window_view({
+            let project = project.clone();
+            |window, cx| Editor::new(project, None, window, cx)
+        });
+        draw(cx);
+        let at = pixel(&editor, cx, ground(0, 0));
+        click(cx, at);
+        assert_eq!(modules(&editor, cx), vec![Cell::new(0, 0, 0)]);
+
+        cx.simulate_keystrokes("v");
+        assert_eq!(editor.read_with(cx, |e, _| e.view), View::House);
+        draw(cx); // the house view renders without trouble
+
+        click_on(cx, "reroll");
+        assert_eq!(editor.read_with(cx, |e, _| e.doc.seed()), 1);
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.doc.seed()),
+            0,
+            "a reroll is undone like any edit"
+        );
+
+        click_on(cx, "export");
+        let file = std::fs::read(dir.join("town.schem")).expect("the export was written");
+        let back = hata_export::schem::Schematic::read(&file).unwrap();
+        let built = editor.read_with(cx, |e, _| {
+            hata_gen::build(e.doc.plan(), e.doc.style(), e.doc.seed())
+        });
+        assert_eq!(back.solid().count(), built.len());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

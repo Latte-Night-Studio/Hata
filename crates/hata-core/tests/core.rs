@@ -268,3 +268,34 @@ fn the_floor_plane_of_a_level_and_the_modules_of_a_level_are_found_by_the_ray() 
     assert_eq!(pick_at_level(&plan, &MEDIEVAL, ray, 1), Some(c(0, 1, 0)));
     assert_eq!(pick_at_level(&plan, &MEDIEVAL, ray, 2), None);
 }
+
+#[test]
+fn a_reseed_is_a_command_undone_and_replayed_like_any_other() {
+    let mut doc = Document::new(&MEDIEVAL);
+    assert_eq!(doc.seed(), 0, "a new town starts from seed 0");
+    doc.execute(build(&[c(0, 0, 0)])).unwrap();
+    doc.execute(Command::Reseed { from: 0, to: 5 }).unwrap();
+    assert_eq!(doc.seed(), 5);
+    assert_eq!(
+        doc.execute(Command::Reseed { from: 0, to: 6 }),
+        Err(CommandError::Seed {
+            expected: 0,
+            found: 5
+        })
+    );
+    assert_eq!(
+        doc.execute(Command::Reseed { from: 5, to: 5 }),
+        Err(CommandError::Seed {
+            expected: 5,
+            found: 5
+        })
+    );
+    doc.undo();
+    assert_eq!(doc.seed(), 0);
+    doc.redo();
+    assert_eq!(doc.seed(), 5);
+    let text = doc.to_project().to_json();
+    assert!(text.contains("\"op\": \"reseed\""), "{text}");
+    let again = Document::from_project(&Project::from_json(&text).unwrap()).unwrap();
+    assert_eq!((again.seed(), again.plan()), (5, doc.plan()));
+}

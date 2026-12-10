@@ -5,14 +5,10 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
 use hata_core::{Cell, Plan, style};
-use hata_export::schem::{Format, Schematic};
+use hata_export::schem::{DEFAULT_DATA_VERSION, Format, Schematic};
 use hata_mc::{BlockReport, Verdict};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-
-/// Minecraft 26.3's data version (`world_version` in its client jar's `version.json`): what an
-/// export says it was made for unless `--data-version` says otherwise.
-pub const DEFAULT_DATA_VERSION: i32 = 5023;
 
 pub const USAGE: &str = "
   hata-cli generate <project.json> <out.schem> [--seed N] [--format v2|v3] [--data-version N]
@@ -34,7 +30,7 @@ fn number<T: std::str::FromStr>(args: &[String], flag: &str, default: T) -> Resu
 
 pub fn generate(path: &str, out: &str, args: &[String]) -> Result<Value> {
     let doc = super::open(path)?;
-    let seed: u64 = number(args, "--seed", 0)?;
+    let seed: u64 = number(args, "--seed", doc.seed())?;
     let data_version: i32 = number(args, "--data-version", DEFAULT_DATA_VERSION)?;
     let format = match value(args, "--format").unwrap_or("v3") {
         "v3" => Format::V3,

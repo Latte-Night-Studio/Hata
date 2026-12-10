@@ -17,6 +17,10 @@ use crate::nbt::{self, Tag};
 
 pub const AIR: &str = "minecraft:air";
 
+/// Minecraft 26.3's data version (`world_version` in its client jar's `version.json`): what an
+/// export says it was made for unless told otherwise. One place for the editor and the CLI.
+pub const DEFAULT_DATA_VERSION: i32 = 5023;
+
 /// Which version of the format to write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {

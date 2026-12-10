@@ -2487,6 +2487,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "hata-core",
+ "hata-export",
  "hata-gen",
  "hata-render",
  "hata-update",
