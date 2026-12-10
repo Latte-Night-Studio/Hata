@@ -8,7 +8,7 @@ mod assets;
 mod jar;
 
 pub use assets::{AssetError, Assets, BlockLook, Pixels, SIDES, SideLook, TEXTURE_SIZE, frame};
-pub use jar::{ClientJar, JAR_VARIABLE, Launcher, find_client_jar, newest, release};
+pub use jar::{ClientJar, JAR_VARIABLE, Launcher, choose_jar, find_client_jar, newest, release};
 
 use std::collections::BTreeMap;
 use std::fmt;

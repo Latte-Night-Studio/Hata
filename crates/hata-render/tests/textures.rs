@@ -30,6 +30,17 @@ fn jar() -> Cursor<Vec<u8>> {
             "assets/minecraft/blockstates/post.json",
             br#"{"variants":{"axis=x":{"model":"block/post","x":90,"y":90}}}"#.to_vec(),
         ),
+        // A block the jar knows whose picture is missing.
+        (
+            "assets/minecraft/blockstates/ghost.json",
+            br#"{"variants":{"":{"model":"block/ghost"}}}"#.to_vec(),
+        ),
+        (
+            "assets/minecraft/models/block/ghost.json",
+            br##"{"textures":{"t":"block/nowhere"},"elements":[{"from":[0,0,0],"to":[16,16,16],
+                "faces":{"up":{"texture":"#t"},"north":{"texture":"#t"}}}]}"##
+                .to_vec(),
+        ),
         (
             "assets/minecraft/textures/block/post_end.png",
             png([200, 150, 100, 255]),
@@ -105,4 +116,6 @@ fn a_look_becomes_a_skin_with_the_texture_s_pixels_and_its_lie() {
         Skin::NONE,
         "a block the jar does not know keeps its colour"
     );
+    // R-LOOK-FALLBACK: a block whose textures cannot be read keeps its colour too.
+    assert_eq!(textures.look("minecraft:ghost"), None);
 }

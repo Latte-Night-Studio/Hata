@@ -390,4 +390,92 @@ mod tests {
             vec![[0.25, 0.25], [0.75, 0.25]]
         );
     }
+
+    /// The boxes of one block's parts as (min, size) within the block, and their skins.
+    fn boxes(state: &str, look: Option<Look>) -> Vec<(Vec3, Vec3, Skin)> {
+        let mut scene = Scene::default();
+        parts(Vec3::ZERO, state, look, &mut scene);
+        scene
+            .opaque
+            .iter()
+            .chain(&scene.translucent)
+            .map(|i| (i.origin, Vec3::new(i.ax.x, i.ay.y, i.az.z), i.skin))
+            .collect()
+    }
+
+    fn sixteenths(min: [f32; 3], max: [f32; 3]) -> (Vec3, Vec3) {
+        let min = Vec3::from(min) / 16.0;
+        (min, Vec3::from(max) / 16.0 - min)
+    }
+
+    #[test]
+    fn r_look_shape_plates_lie_where_the_game_s_models_put_them() {
+        let plate = |state: &str| {
+            let b = boxes(state, None);
+            assert_eq!(b.len(), 1, "{state}: {b:?}");
+            (b[0].0, b[0].1)
+        };
+        // Doors and open trapdoors stand against the side opposite to where they face: in 26.3
+        // `door_bottom_left` (facing east, unturned) is x 0…3, `template_trapdoor_open`
+        // (facing north, unturned) is z 13…16.
+        let door = "minecraft:oak_door[facing=east,half=lower,hinge=left,open=false,powered=false]";
+        assert_eq!(plate(door), sixteenths([0., 0., 0.], [3., 16., 16.]));
+        let door =
+            "minecraft:oak_door[facing=north,half=upper,hinge=left,open=false,powered=false]";
+        assert_eq!(plate(door), sixteenths([0., 0., 13.], [16., 16., 16.]));
+        let open = "minecraft:oak_trapdoor[facing=north,half=bottom,open=true,powered=false,waterlogged=false]";
+        assert_eq!(plate(open), sixteenths([0., 0., 13.], [16., 16., 16.]));
+        let open = "minecraft:oak_trapdoor[facing=west,half=bottom,open=true,powered=false,waterlogged=false]";
+        assert_eq!(plate(open), sixteenths([13., 0., 0.], [16., 16., 16.]));
+        // Closed trapdoors lie at the bottom or the top of their block, 3 pixels thick.
+        let low = "minecraft:oak_trapdoor[facing=north,half=bottom,open=false,powered=false,waterlogged=false]";
+        assert_eq!(plate(low), sixteenths([0., 0., 0.], [16., 3., 16.]));
+        let high = "minecraft:oak_trapdoor[facing=north,half=top,open=false,powered=false,waterlogged=false]";
+        assert_eq!(plate(high), sixteenths([0., 13., 0.], [16., 16., 16.]));
+        // A pane is 2 pixels thick in the middle, along the sides it joins.
+        let ew =
+            "minecraft:glass_pane[east=true,north=false,south=false,waterlogged=false,west=true]";
+        assert_eq!(plate(ew), sixteenths([0., 0., 7.], [16., 16., 9.]));
+        let ns =
+            "minecraft:glass_pane[east=false,north=true,south=true,waterlogged=false,west=false]";
+        assert_eq!(plate(ns), sixteenths([7., 0., 0.], [9., 16., 16.]));
+        // A pot is 6 pixels wide and tall in the middle; with the jar's plant, two crossed
+        // planes stand in it, textured over themselves.
+        let pot = sixteenths([5., 0., 5.], [11., 6., 11.]);
+        let look = Look {
+            skin: Skin::all(0),
+            plant: Some(1),
+        };
+        let potted = boxes("minecraft:potted_red_tulip", Some(look));
+        assert_eq!(potted.len(), 3, "{potted:?}");
+        assert_eq!((potted[0].0, potted[0].1), pot);
+        for plane in &potted[1..] {
+            assert_eq!(plane.2.layers, [1; 6]);
+            assert_ne!(plane.2.bits & Skin::PART_UV, 0);
+        }
+    }
+
+    #[test]
+    fn r_look_fallback_without_a_jar_every_part_shows_its_colour() {
+        let plan: hata_core::Plan = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+            .iter()
+            .map(|&(x, y, z)| hata_core::Cell::new(x, y, z))
+            .collect();
+        let white = linear(rgba(0xffffff, 1.0));
+        for seed in 0..12 {
+            let scene = block_scene(&hata_gen::build(&plan, &hata_core::style::MEDIEVAL, seed));
+            assert!(!scene.opaque.is_empty());
+            for part in scene.opaque.iter().chain(&scene.translucent) {
+                assert_eq!(part.skin, Skin::NONE, "seed {seed}: a skin without a jar");
+                assert_ne!(part.color, white, "seed {seed}: a part without its colour");
+            }
+        }
+        // A potted plant without the jar: the pot and a green plant, in colours.
+        let potted = boxes("minecraft:potted_fern", None);
+        assert_eq!(potted.len(), 2);
+        assert_eq!(
+            (potted[0].0, potted[0].1),
+            sixteenths([5., 0., 5.], [11., 6., 11.])
+        );
+    }
 }

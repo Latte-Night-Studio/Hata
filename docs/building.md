@@ -121,8 +121,9 @@
 ## Вигляд у редакторі (M4)
 
 Як побудовані блоки виглядають у вигляді «Будинок». Тести цих правил — у `crates/hata-mc`
-(`tests/assets.rs`, `jar.rs`) і `crates/hata-render` (`tests/render.rs`, `tests/textures.rs`,
-`tests/jar.rs`).
+(`tests/assets.rs`, `tests/no_mojang_files.rs`, `jar.rs`) і `crates/hata-render`
+(`tests/render.rs`, `tests/textures.rs`, `tests/jar.rs`, `blocks.rs`: `r_look_shape_*`,
+`r_look_fallback_*`).
 
 - **R-LOOK-JAR.** Текстури й моделі — з клієнтського jar Minecraft, який уже є в користувача:
   `HATA_MINECRAFT_JAR`, коли задано (не файл — тоді кольори), інакше найновіший реліз серед jar
@@ -144,8 +145,9 @@
   скло — пластина 2/16 посередині, горщик — 6/16.
 - **R-LOOK-FALLBACK.** Без jar (або блок, якого jar не знає) — запасна палітра кольорів.
 - **R-LOOK-LOCAL.** Ресурси Mojang читаються лише під час роботи: їх немає ні в репозиторії
-  (перевірка в CI: жодних `.png`, `.ogg`, `.jar`, `assets/minecraft/`), ні в релізі (архів —
-  лише виконуваний файл). CI тестує на власних моделях і картинках у форматі гри.
+  (тест `no_mojang_files` у CI: жодних `.png`, `.ogg`, `.mcmeta`, `.jar`, `.nbt`, `.mca`, шляхів
+  `assets/minecraft/` і звітів гри серед файлів git), ні в релізі (архів — лише виконуваний
+  файл). CI тестує на власних моделях і картинках у форматі гри.
 
 ## Межі v1 (наступні кроки)
 

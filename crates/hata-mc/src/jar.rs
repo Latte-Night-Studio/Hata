@@ -18,14 +18,24 @@ pub const JAR_VARIABLE: &str = "HATA_MINECRAFT_JAR";
 /// not a file, so `HATA_MINECRAFT_JAR=none` keeps the colours), else the newest release among
 /// the jars of Prism Launcher and of the official launcher.
 pub fn find_client_jar() -> Option<ClientJar> {
-    if let Some(path) = std::env::var_os(JAR_VARIABLE).map(PathBuf::from) {
+    choose_jar(
+        std::env::var_os(JAR_VARIABLE).map(PathBuf::from),
+        &launcher_roots(),
+    )
+}
+
+/// The jar [`find_client_jar`] picks, given the value of `HATA_MINECRAFT_JAR` and the launcher
+/// folders: a set variable decides alone (a file is used, anything else means no jar, so the
+/// view keeps its colours); unset, the newest release under the launchers.
+pub fn choose_jar(variable: Option<PathBuf>, launchers: &[Launcher]) -> Option<ClientJar> {
+    if let Some(path) = variable {
         let version = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         return path.is_file().then_some(ClientJar { path, version });
     }
-    newest(&launcher_roots())
+    newest(launchers)
 }
 
 /// Where the launchers keep their files on this machine.
@@ -128,6 +138,17 @@ mod tests {
             "26.2 is newer than 1.21.1"
         );
         assert!(newest(&[Launcher::Official(root.join("nowhere"))]).is_none());
+        // R-LOOK-JAR, R-LOOK-FALLBACK: the variable decides alone when it is set.
+        let launchers = [Launcher::Official(official.clone())];
+        let own = root.join("own.jar");
+        std::fs::write(&own, b"jar").unwrap();
+        assert_eq!(choose_jar(Some(own.clone()), &launchers).unwrap().path, own);
+        assert_eq!(
+            choose_jar(Some("none".into()), &launchers),
+            None,
+            "not a file: colours, not a search"
+        );
+        assert_eq!(choose_jar(None, &launchers).unwrap().version, "26.3");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
