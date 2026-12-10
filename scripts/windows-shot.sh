@@ -45,6 +45,7 @@ ssh "$host" "
   schtasks /Create /F /TN HataShot /SC ONCE /ST 23:59 /IT /RU $user /TR \"powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \$dir\\shot.ps1\" | Out-Null
   schtasks /Run /TN HataShot | Out-Null
   \$t = 0; while (-not (Test-Path hata-run\\done.txt) -and \$t -lt $((wait_s + 30))) { Start-Sleep 1; \$t++ }
+  if (-not (Test-Path hata-run\\done.txt)) { schtasks /Query /TN HataShot /V /FO LIST | Select-String 'Last Result|Status|Logon Mode' }
   schtasks /Delete /F /TN HataShot | Out-Null
   if (Test-Path hata-run\\done.txt) { Get-Content hata-run\\done.txt } else { 'no shot: the task did not finish' }
   if ((Test-Path hata-run\\stdout.txt) -and (Get-Item hata-run\\stdout.txt).Length -gt 0) { Get-Content hata-run\\stdout.txt }
