@@ -19,6 +19,8 @@
 cargo run -p hata-app -- my-town.json     # редактор
 cargo run -p hata-cli -- info my-town.json
 cargo run -p hata-cli -- render my-town.json town.png --size 1280x800
+cargo run -p hata-cli -- generate my-town.json town.schem --seed 1   # будинки → .schem
+cargo run -p hata-cli -- validate --blocks <звіт blocks.json> town.schem --sweep 50
 cargo run -p hata-cli -- bench --blocks 100000       # час кадру
 cargo test --workspace
 ```
@@ -47,10 +49,13 @@ scripts/windows-shot.sh <windows-host> <user> shot.png town.json   # редак�
 | Крейт | Що робить |
 | --- | --- |
 | `hata-core` | модель: модулі на сітці, команди, журнал (undo/redo), пікінг, формат проєкту |
-| `hata-gen` | генератор: поки перший крок обробки — верхні модулі й напрям гребеня |
-| `hata-render` | 3D: сцена каркаса, камера, рендер wgpu у текстуру |
+| `hata-gen` | генератор: обробка (будинки, верхні модулі, гребені) і будування з блоків (`docs/building.md`) |
+| `hata-render` | 3D: сцена каркаса й блоків, камера, рендер wgpu |
+| `hata-export` | `.schem` (Sponge v2 і v3), байт у байт однаковий для тих самих блоків |
+| `hata-mc` | перевірка станів блоків за звітом `blocks.json` самого Minecraft |
+| `hata-update` | оновлення: маніфести релізів, встановлення версій поруч, перемикання (`docs/updates.md`) |
 | `hata-app` | редактор на GPUI (`hata`) |
-| `hata-cli` | те саме без вікна (`hata-cli info / render`), відповідь — JSON |
+| `hata-cli` | те саме без вікна (`hata-cli …`), відповідь — JSON |
 
 ## Ліцензія
 

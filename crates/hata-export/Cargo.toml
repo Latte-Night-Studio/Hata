@@ -1,0 +1,17 @@
+[package]
+name = "hata-export"
+description = "Hata's exports: Sponge schematics (.schem v2 and v3), byte for byte the same for the same blocks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hata-gen.workspace = true
+flate2 = "1"
+
+[dev-dependencies]
+hata-core.workspace = true
+
+[lints]
+workspace = true

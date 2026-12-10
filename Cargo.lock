@@ -2501,7 +2501,9 @@ dependencies = [
  "anyhow",
  "glam",
  "hata-core",
+ "hata-export",
  "hata-gen",
+ "hata-mc",
  "hata-render",
  "hata-update",
  "image",
@@ -2520,10 +2522,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "hata-export"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "flate2",
+ "hata-core",
+ "hata-gen",
+]
+
+[[package]]
 name = "hata-gen"
 version = "0.1.0-alpha.1"
 dependencies = [
  "hata-core",
+]
+
+[[package]]
+name = "hata-mc"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

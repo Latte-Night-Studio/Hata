@@ -8,6 +8,7 @@
 //! hata-cli release-manifest <VERSION> <CHANNEL> <ID>:<PLATFORMS,…>:<FILE>:<RUN>…
 //! ```
 
+mod export;
 mod update;
 
 use std::time::Instant;
@@ -22,7 +23,7 @@ const USAGE: &str = "usage:
   hata-cli render <project.json> <out.png> [--size WxH] [--yaw DEG] [--pitch DEG] [--house [--seed N]]
   hata-cli bench [--blocks N] [--size WxH] [--frames N]";
 
-fn open(path: &str) -> Result<Document> {
+pub(crate) fn open(path: &str) -> Result<Document> {
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
     let project = Project::from_json(&text).with_context(|| format!("reading {path}"))?;
     Document::from_project(&project).with_context(|| format!("replaying {path}"))
@@ -168,9 +169,11 @@ fn run(args: &[String]) -> Result<serde_json::Value> {
         [cmd, path] if cmd == "info" => info(path),
         [cmd, path, out, rest @ ..] if cmd == "render" => render(path, out, rest),
         [cmd, rest @ ..] if cmd == "bench" => bench(rest),
+        [cmd, path, out, rest @ ..] if cmd == "generate" => export::generate(path, out, rest),
+        [cmd, rest @ ..] if cmd == "validate" => export::validate(rest),
         [cmd, rest @ ..] if cmd == "update" => update::update(rest),
         [cmd, rest @ ..] if cmd == "release-manifest" => update::release_manifest(rest),
-        _ => bail!("{USAGE}{}", update::USAGE),
+        _ => bail!("{USAGE}{}{}", export::USAGE, update::USAGE),
     }
 }
 
