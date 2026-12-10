@@ -37,7 +37,7 @@ pub const MEDIEVAL: Style = Style {
     max_level: 11,
     roof: Roof {
         kind: RoofKind::Gable,
-        rise: 5,
+        rise: 4,
     },
 };
 

@@ -1,10 +1,12 @@
 //! The generator: frame → processing → building (`CONCEPT.md`, «Конвеєр»).
 //!
-//! Processing so far: which modules end a stack and so carry the roof, which way that roof's
+//! [`build`] turns the frame into blocks. Processing so far: which modules end a stack and so carry the roof, which way that roof's
 //! ridge runs ([`measure`]), and which modules make one house and how it measures ([`houses`]).
 
+pub mod build;
 mod houses;
 
+pub use build::{Volume, build};
 pub use houses::{House, SIDES, house_of, houses};
 
 use hata_core::{Cell, Plan};
