@@ -6,7 +6,9 @@
 #
 #   scripts/virtual-drive.sh <steps-file> [-- editor arguments]
 #
-# Steps, one a line: `sleep SECONDS`, `click X Y` (screen pixels), `shot FILE.png`. The editor
+# Steps, one a line: `sleep SECONDS`, `click X Y` (screen pixels), `wheel X Y N` (N notches
+# down, negative up), `shot FILE.png`. The steps file may be a FIFO, to give steps one by one
+# after looking at the shots; the session ends when it closes. The editor
 # binary is target/debug/hata or $HATA_BIN; its environment is yours (so XDG_DATA_HOME and the
 # like can point it at a test folder). Everything started here is stopped at the end.
 #
@@ -43,10 +45,13 @@ EOF
   i=0; while [ ! -s "$envfile" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done
   display=$(cat "$envfile")
   [ -n "$display" ] || { echo "Xwayland did not start" >&2; kill $kwin; exit 1; }
-  while read -r verb a b; do
+  while read -r verb a b c; do
     case "$verb" in
       sleep) sleep "$a" ;;
       click) DISPLAY="$display" xdotool mousemove "$a" "$b" sleep 0.2 click 1 ;;
+      wheel) button=5; n=$c
+             if [ "$n" -lt 0 ]; then button=4; n=$((-n)); fi
+             DISPLAY="$display" xdotool mousemove "$a" "$b" sleep 0.2 click --repeat "$n" --delay 60 "$button" ;;
       shot) WAYLAND_DISPLAY="$socket" spectacle -b -n -f -o "$(realpath -m "$a")" >/dev/null 2>&1 \
               && echo "shot $a" || echo "spectacle failed for $a" >&2 ;;
       ""|"#"*) ;;
