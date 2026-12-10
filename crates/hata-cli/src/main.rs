@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! hata-cli info <project.json>
-//! hata-cli render <project.json> <out.png> [--size WxH] [--yaw DEG] [--pitch DEG]
+//! hata-cli render <project.json> <out.png> [--size WxH] [--yaw DEG] [--pitch DEG] [--house [--seed N]]
 //! hata-cli bench [--blocks N] [--size WxH] [--frames N]
 //! hata-cli update list | installed | install <VERSION> [--use] | use <VERSION> | token
 //! hata-cli release-manifest <VERSION> <CHANNEL> <ID>:<PLATFORMS,…>:<FILE>:<RUN>…
@@ -14,12 +14,12 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use hata_core::{Document, Project};
-use hata_render::{Camera, Renderer, block_field, frame_scene};
+use hata_render::{Camera, Renderer, block_field, block_scene, frame_scene};
 use serde_json::json;
 
 const USAGE: &str = "usage:
   hata-cli info <project.json>
-  hata-cli render <project.json> <out.png> [--size WxH] [--yaw DEG] [--pitch DEG]
+  hata-cli render <project.json> <out.png> [--size WxH] [--yaw DEG] [--pitch DEG] [--house [--seed N]]
   hata-cli bench [--blocks N] [--size WxH] [--frames N]";
 
 fn open(path: &str) -> Result<Document> {
@@ -83,8 +83,18 @@ fn render(path: &str, out: &str, args: &[String]) -> Result<serde_json::Value> {
         camera.pitch = pitch.to_radians();
     }
     camera.frame(doc.plan(), doc.style());
-    let frames = hata_gen::measure(doc.plan());
-    let scene = frame_scene(doc.plan(), doc.style(), &frames, None);
+    let scene = if args.iter().any(|a| a == "--house") {
+        let seed = option::<u64>(args, "--seed")?.unwrap_or(0);
+        let volume = hata_gen::build(doc.plan(), doc.style(), seed);
+        if let Some((lo, hi)) = volume.bounds() {
+            let v = |p: [i32; 3]| glam::Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);
+            camera.frame_box(v(lo), v(hi) + glam::Vec3::ONE);
+        }
+        block_scene(&volume)
+    } else {
+        let frames = hata_gen::measure(doc.plan());
+        frame_scene(doc.plan(), doc.style(), &frames, None)
+    };
     let mut renderer = Renderer::new()?;
     let started = Instant::now();
     let image = renderer.render(

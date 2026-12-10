@@ -2499,6 +2499,7 @@ name = "hata-cli"
 version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
+ "glam",
  "hata-core",
  "hata-gen",
  "hata-render",

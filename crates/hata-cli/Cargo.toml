@@ -19,6 +19,7 @@ semver = "1"
 sha2 = "0.11"
 image.workspace = true
 serde_json.workspace = true
+glam.workspace = true
 anyhow.workspace = true
 
 [lints]

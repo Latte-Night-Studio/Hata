@@ -96,6 +96,13 @@ impl Camera {
             (self.distance * ZOOM_PER_STEP.powf(-steps)).clamp(DISTANCE_MIN, DISTANCE_MAX);
     }
 
+    /// Aim at the middle of a box from a distance that shows all of it.
+    pub fn frame_box(&mut self, min: Vec3, max: Vec3) {
+        let radius = (max - min).length() * 0.5;
+        self.target = (min + max) * 0.5;
+        self.distance = (radius / (FOV_Y * 0.5).sin() * 1.1).clamp(DISTANCE_MIN, DISTANCE_MAX);
+    }
+
     /// Aim at the middle of the plan from a distance that shows all of it.
     pub fn frame(&mut self, plan: &Plan, style: &Style) {
         let mut cells = plan.iter();
