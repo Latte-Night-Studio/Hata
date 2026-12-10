@@ -10,12 +10,56 @@ pub struct Instance {
     pub ax: Vec3,
     pub ay: Vec3,
     pub az: Vec3,
-    /// Linear RGB and opacity.
+    /// Linear RGB and opacity; the tint of a tinted texture.
     pub color: [f32; 4],
+    /// The textures its sides show, if any.
+    pub skin: Skin,
 }
 
-/// Bytes of one instance in the vertex buffer: four `vec3<f32>` and one `vec4<f32>`.
-pub(crate) const INSTANCE_BYTES: usize = 16 * 4;
+/// The atlas layer of a side that shows its part's colour, not a texture.
+pub const NO_LAYER: u16 = u16::MAX;
+
+/// What each side of a part shows (sides in the order east, west, up, down, south, north):
+/// a layer of the atlas, or [`NO_LAYER`] for the part's colour; and four bits a side for how the
+/// texture lies there, as `hata_mc::SideLook` says: [`Skin::SWAP`], [`Skin::FLIP_U`],
+/// [`Skin::FLIP_V`], [`Skin::TINT`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Skin {
+    pub layers: [u16; 6],
+    pub bits: u32,
+}
+
+impl Skin {
+    pub const NONE: Skin = Skin {
+        layers: [NO_LAYER; 6],
+        bits: 0,
+    };
+    pub const SWAP: u32 = 1;
+    pub const FLIP_U: u32 = 2;
+    pub const FLIP_V: u32 = 4;
+    /// The texture is multiplied by the part's colour (leaves).
+    pub const TINT: u32 = 8;
+    /// Texture coordinates run over the part itself rather than over the block it stands in:
+    /// for the crossed planes of a plant, which lie across their block.
+    pub const PART_UV: u32 = 1 << 24;
+
+    /// The same texture on every side, lying as the side's own frame has it.
+    pub fn all(layer: u16) -> Self {
+        Skin {
+            layers: [layer; 6],
+            bits: 0,
+        }
+    }
+
+    /// The bits of one side.
+    pub fn side_bits(&self, side: usize) -> u32 {
+        (self.bits >> (4 * side)) & 0xf
+    }
+}
+
+/// Bytes of one instance in the vertex buffer: four `vec3<f32>`, one `vec4<f32>` and the skin
+/// as one `vec4<u32>` (two layers in each of the first three, the bits in the last).
+pub(crate) const INSTANCE_BYTES: usize = 16 * 4 + 16;
 
 impl Instance {
     /// An axis-aligned box from `min`, `size` blocks large.
@@ -26,6 +70,7 @@ impl Instance {
             ay: size * Vec3::Y,
             az: size * Vec3::Z,
             color,
+            skin: Skin::NONE,
         }
     }
 
@@ -42,6 +87,7 @@ impl Instance {
             ay: p,
             az: q,
             color,
+            skin: Skin::NONE,
         }
     }
 
@@ -54,7 +100,13 @@ impl Instance {
             ay,
             az,
             color,
+            skin: Skin::NONE,
         }
+    }
+
+    /// The same part showing these textures.
+    pub fn with_skin(self, skin: Skin) -> Self {
+        Instance { skin, ..self }
     }
 
     pub fn centre(&self) -> Vec3 {
@@ -68,6 +120,15 @@ impl Instance {
             .chain(self.color);
         for f in floats {
             out.extend_from_slice(&f.to_le_bytes());
+        }
+        let l = self.skin.layers.map(u32::from);
+        for word in [
+            l[0] | l[1] << 16,
+            l[2] | l[3] << 16,
+            l[4] | l[5] << 16,
+            self.skin.bits,
+        ] {
+            out.extend_from_slice(&word.to_le_bytes());
         }
     }
 }
@@ -393,21 +454,35 @@ mod tests {
     }
 
     #[test]
-    fn an_instance_is_written_as_sixteen_little_endian_floats() {
+    fn an_instance_is_written_as_sixteen_floats_and_its_skin_as_four_words() {
         let mut out = Vec::new();
+        let skin = Skin {
+            layers: [1, 2, 3, 4, 5, NO_LAYER],
+            bits: Skin::SWAP << 8 | Skin::TINT,
+        };
         Instance::aabb(
             Vec3::new(1.0, 2.0, 3.0),
             Vec3::splat(2.0),
             [0.5, 0.25, 0.125, 1.0],
         )
+        .with_skin(skin)
         .write(&mut out);
         assert_eq!(out.len(), INSTANCE_BYTES);
-        let floats: Vec<f32> = out
+        let floats: Vec<f32> = out[..64]
             .chunks(4)
             .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
             .collect();
         assert_eq!(&floats[..3], &[1.0, 2.0, 3.0]);
         assert_eq!(&floats[3..6], &[2.0, 0.0, 0.0]);
         assert_eq!(&floats[12..], &[0.5, 0.25, 0.125, 1.0]);
+        let words: Vec<u32> = out[64..]
+            .chunks(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        assert_eq!(
+            words,
+            vec![1 | 2 << 16, 3 | 4 << 16, 5 | 0xffff << 16, 0x108]
+        );
+        assert_eq!(skin.side_bits(2), Skin::SWAP);
     }
 }

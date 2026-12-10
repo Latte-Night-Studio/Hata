@@ -3,7 +3,7 @@
 //! a pixel is reported in RGBA whatever order the GPU stored it in.
 
 use glam::Vec3;
-use hata_render::{Camera, Image, Instance, Renderer, Scene};
+use hata_render::{Atlas, Camera, Image, Instance, NO_LAYER, Renderer, Scene, Skin};
 
 const RED: [f32; 4] = [0.8, 0.02, 0.02, 1.0];
 const BLUE: [f32; 4] = [0.02, 0.02, 0.8, 1.0];
@@ -346,4 +346,86 @@ fn a_host_texture_that_stores_bytes_as_given_shows_the_same_colours_as_an_srgb_o
             "at ({x}, {y}): sRGB target {a:?}, plain target {b:?}"
         );
     }
+}
+
+/// A 16 × 16 texture: `left` where u < 0.5, `right` elsewhere (RGBA).
+fn halves(left: [u8; 4], right: [u8; 4]) -> Vec<u8> {
+    (0..16 * 16)
+        .flat_map(|i| if i % 16 < 8 { left } else { right })
+        .collect()
+}
+
+#[test]
+fn a_texture_lies_on_a_side_as_its_frame_says_and_its_holes_show_through() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let mut atlas = Atlas::default();
+    let red = [230, 20, 20, 255];
+    let blue = [20, 20, 230, 255];
+    let split = atlas.push(halves(red, blue)).unwrap();
+    let holed = atlas.push(halves([0, 0, 0, 0], red)).unwrap();
+    renderer.set_atlas(&atlas);
+    assert_eq!(renderer.atlas_layers(), 2);
+    // One block at the origin, seen square from +Z: its south side faces the camera.
+    let camera = Camera {
+        target: Vec3::new(0.5, 0.5, 0.5),
+        yaw: 0.0,
+        pitch: 0.0,
+        distance: 3.0,
+    };
+    let at = |image: &Image, x: f32, y: f32| {
+        let (px, py) = camera
+            .project(Vec3::new(x, y, 1.0), W as f32, H as f32)
+            .unwrap();
+        image.rgba_at(px as u32, py as u32)
+    };
+    let block = |skin: Skin| Scene {
+        opaque: vec![Instance::aabb(Vec3::ZERO, Vec3::ONE, [1.0; 4]).with_skin(skin)],
+        translucent: vec![],
+    };
+    let south = |layer: u16, bits: u32| {
+        let mut skin = Skin::NONE;
+        skin.layers[4] = layer;
+        skin.bits = bits << 16;
+        skin
+    };
+    // The south side's u runs east: its first half is on the west, the left from +Z.
+    let image = render(&mut renderer, &block(south(split, 0)), &camera);
+    assert!(
+        reddish(at(&image, 0.25, 0.5)),
+        "{:?}",
+        at(&image, 0.25, 0.5)
+    );
+    assert!(bluish(at(&image, 0.75, 0.5)), "{:?}", at(&image, 0.75, 0.5));
+    // Flipped, the halves change places; swapped, u runs down the side instead.
+    let image = render(&mut renderer, &block(south(split, Skin::FLIP_U)), &camera);
+    assert!(bluish(at(&image, 0.25, 0.5)) && reddish(at(&image, 0.75, 0.5)));
+    let image = render(&mut renderer, &block(south(split, Skin::SWAP)), &camera);
+    assert!(
+        reddish(at(&image, 0.5, 0.75)),
+        "{:?}",
+        at(&image, 0.5, 0.75)
+    );
+    assert!(bluish(at(&image, 0.5, 0.25)), "{:?}", at(&image, 0.5, 0.25));
+    // A side without a layer shows the part's colour; a texture's clear pixels are holes.
+    let image = render(&mut renderer, &block(south(NO_LAYER, 0)), &camera);
+    assert!(!reddish(at(&image, 0.25, 0.5)) && !bluish(at(&image, 0.25, 0.5)));
+    let mut scene = block(Skin::all(holed));
+    scene.opaque.push(Instance::aabb(
+        Vec3::new(-2.0, -1.0, -3.0),
+        Vec3::new(5.0, 3.0, 1.0),
+        BLUE,
+    ));
+    let image = render(&mut renderer, &scene, &camera);
+    assert!(
+        bluish(at(&image, 0.25, 0.5)),
+        "the hole: {:?}",
+        at(&image, 0.25, 0.5)
+    );
+    assert!(
+        reddish(at(&image, 0.75, 0.5)),
+        "{:?}",
+        at(&image, 0.75, 0.5)
+    );
 }

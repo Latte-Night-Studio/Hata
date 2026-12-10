@@ -22,6 +22,7 @@ glam = "0.30"
 pollster = "0.4"
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 # The same wgpu as gpui's renderer, with the same features on Linux, so it is built once.

@@ -16,6 +16,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Minecraft's jar is Mojang's and never comes here: the tests that read one say they skipped.
+  HATA_NO_JAR: 1
 
 jobs:
   check:
@@ -38,6 +40,11 @@ jobs:
       - name: Toolchain from rust-toolchain.toml
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: No Mojang assets in the repository
+        shell: bash
+        run: |
+          found=$(git ls-files | grep -iE '\.(png|ogg|mcmeta)$|(^|/)assets/minecraft/|\.jar$' || true)
+          if [ -n "$found" ]; then echo "Mojang-like assets tracked:"; echo "$found"; exit 1; fi
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # On Linux the GPU tests run on Mesa's software Vulkan (lavapipe), which crashed with

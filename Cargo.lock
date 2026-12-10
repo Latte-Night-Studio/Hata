@@ -2489,6 +2489,7 @@ dependencies = [
  "hata-core",
  "hata-export",
  "hata-gen",
+ "hata-mc",
  "hata-render",
  "hata-update",
  "image",
@@ -2542,8 +2543,10 @@ dependencies = [
 name = "hata-mc"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "image",
  "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]
@@ -2553,9 +2556,12 @@ dependencies = [
  "glam",
  "hata-core",
  "hata-gen",
+ "hata-mc",
+ "image",
  "naga",
  "pollster 0.4.0",
  "wgpu",
+ "zip",
 ]
 
 [[package]]

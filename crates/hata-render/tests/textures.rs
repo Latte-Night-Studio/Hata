@@ -1,0 +1,108 @@
+//! From a jar to what the GPU gets: a block state's look becomes a skin whose layers hold the
+//! texture's pixels and whose bits say how each side's texture lies, and a block scene wears it.
+//! The jar is made here, with models and pictures of our own in the game's layout.
+
+use std::io::{Cursor, Write};
+
+use hata_mc::{Assets, SIDES};
+use hata_render::{NO_LAYER, Skin, Textures, textured_block_scene};
+
+fn jar() -> Cursor<Vec<u8>> {
+    let png = |rgba: [u8; 4]| {
+        let image = image::RgbaImage::from_pixel(16, 16, image::Rgba(rgba));
+        let mut bytes = Vec::new();
+        image
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        bytes
+    };
+    let files: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "assets/minecraft/models/block/post.json",
+            br##"{"textures":{"top":"block/post_end","side":"block/post_bark"},
+                "elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
+                "up":{"texture":"#top"},"down":{"texture":"#top"},
+                "north":{"texture":"#side"},"south":{"texture":"#side"},
+                "west":{"texture":"#side"},"east":{"texture":"#side","tintindex":0}}}]}"##
+                .to_vec(),
+        ),
+        (
+            "assets/minecraft/blockstates/post.json",
+            br#"{"variants":{"axis=x":{"model":"block/post","x":90,"y":90}}}"#.to_vec(),
+        ),
+        (
+            "assets/minecraft/textures/block/post_end.png",
+            png([200, 150, 100, 255]),
+        ),
+        (
+            "assets/minecraft/textures/block/post_bark.png",
+            png([60, 40, 20, 255]),
+        ),
+    ];
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (path, bytes) in files {
+        zip.start_file(path, options).unwrap();
+        zip.write_all(&bytes).unwrap();
+    }
+    Cursor::new(zip.finish().unwrap().into_inner())
+}
+
+#[test]
+fn a_look_becomes_a_skin_with_the_texture_s_pixels_and_its_lie() {
+    let state = "minecraft:post[axis=x]";
+    let block = Assets::from_reader(jar()).unwrap().block(state).unwrap();
+    let mut textures = Textures::new(Assets::from_reader(jar()).unwrap());
+    let look = textures.look(state).unwrap();
+    assert_eq!(textures.atlas().len(), 2, "each texture once");
+    for (i, side) in block.sides.iter().enumerate() {
+        let side = side.as_ref().unwrap();
+        let layer = look.skin.layers[i];
+        assert_ne!(layer, NO_LAYER, "{}", SIDES[i]);
+        let expected = if side.texture.ends_with("post_end") {
+            [200, 150, 100, 255]
+        } else {
+            [60, 40, 20, 255]
+        };
+        assert_eq!(&textures.atlas().layer(layer as usize)[..4], &expected);
+        let bits = [
+            (side.swap, Skin::SWAP),
+            (side.flip_u, Skin::FLIP_U),
+            (side.flip_v, Skin::FLIP_V),
+            (side.tint, Skin::TINT),
+        ]
+        .into_iter()
+        .filter(|&(on, _)| on)
+        .fold(0, |bits, (_, bit)| bits | bit);
+        assert_eq!(look.skin.side_bits(i), bits, "{}", SIDES[i]);
+    }
+    // Some side of a log lying along X has its texture turned: the bits are not all zero.
+    assert_ne!(look.skin.bits & 0x777777, 0);
+    // A block scene wears it: a tinted block takes the biome's colour, the others show white.
+    let mut volume = hata_gen::Volume::default();
+    volume.set([0, 0, 0], state.to_owned());
+    volume.set([3, 0, 0], "minecraft:unknown_block".to_owned());
+    let scene = textured_block_scene(&volume, &mut textures);
+    let worn: Vec<_> = scene
+        .opaque
+        .iter()
+        .filter(|p| p.skin == look.skin)
+        .collect();
+    assert_eq!(worn.len(), 1);
+    assert!(
+        worn[0].color[1] > worn[0].color[0],
+        "tinted green: {:?}",
+        worn[0].color
+    );
+    let bare = scene
+        .opaque
+        .iter()
+        .find(|p| p.origin.x == 3.0)
+        .expect("the unknown block");
+    assert_eq!(
+        bare.skin,
+        Skin::NONE,
+        "a block the jar does not know keeps its colour"
+    );
+}

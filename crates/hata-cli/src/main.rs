@@ -15,7 +15,9 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use hata_core::{Document, Project};
-use hata_render::{Camera, Renderer, block_field, block_scene, frame_scene};
+use hata_render::{
+    Camera, Renderer, Textures, block_field, block_scene, frame_scene, textured_block_scene,
+};
 use serde_json::json;
 
 const USAGE: &str = "usage:
@@ -84,6 +86,8 @@ fn render(path: &str, out: &str, args: &[String]) -> Result<serde_json::Value> {
         camera.pitch = pitch.to_radians();
     }
     camera.frame(doc.plan(), doc.style());
+    let mut renderer = Renderer::new()?;
+    let mut jar = None;
     let scene = if args.iter().any(|a| a == "--house") {
         let seed = option::<u64>(args, "--seed")?.unwrap_or(doc.seed());
         let volume = hata_gen::build_town(doc.plan(), doc.style(), seed, doc.rerolls());
@@ -91,13 +95,31 @@ fn render(path: &str, out: &str, args: &[String]) -> Result<serde_json::Value> {
             let v = |p: [i32; 3]| glam::Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);
             camera.frame_box(v(lo), v(hi) + glam::Vec3::ONE);
         }
-        block_scene(&volume)
+        // Minecraft's textures from the user's jar, unless told not to or there is none.
+        let found = match option::<String>(args, "--jar")? {
+            Some(path) => Some(hata_mc::ClientJar {
+                path: path.into(),
+                version: String::new(),
+            }),
+            None if args.iter().any(|a| a == "--no-textures") => None,
+            None => hata_mc::find_client_jar(),
+        };
+        match found {
+            Some(found) => {
+                let mut textures = Textures::open(&found)
+                    .with_context(|| format!("reading {}", found.path.display()))?;
+                let scene = textured_block_scene(&volume, &mut textures);
+                renderer.set_atlas(textures.atlas());
+                jar = Some(found.path.display().to_string());
+                scene
+            }
+            None => block_scene(&volume),
+        }
     } else {
         let frames = hata_gen::measure(doc.plan());
         let rises = hata_gen::roof_rises(doc.plan(), doc.style(), doc.seed(), doc.rerolls());
         frame_scene(doc.plan(), doc.style(), &frames, &rises, &[])
     };
-    let mut renderer = Renderer::new()?;
     let started = Instant::now();
     let image = renderer.render(
         &scene,
@@ -124,6 +146,8 @@ fn render(path: &str, out: &str, args: &[String]) -> Result<serde_json::Value> {
         "adapter": renderer.adapter(),
         "samples": renderer.samples(),
         "render_ms": (ms * 10.0).round() / 10.0,
+        "textures": jar,
+        "atlas_layers": renderer.atlas_layers(),
     }))
 }
 

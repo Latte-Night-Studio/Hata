@@ -1,12 +1,16 @@
-//! A town's blocks as a scene, in a fallback palette of colours: what the view shows before
-//! (or without) Minecraft's own textures (`ROADMAP.md`, M4). Stairs are drawn as their parts
-//! (with inner and outer corners), slabs as half blocks, glass panes and doors as thin plates,
+//! A town's blocks as a scene: in Minecraft's textures when the user's jar is found
+//! (`ROADMAP.md`, M4), in a fallback palette of colours without it. Stairs are drawn as their
+//! parts (with inner and outer corners), slabs as half blocks, glass panes, doors and trapdoors
+//! as plates where the game's models put them, potted plants as a pot and crossed planes,
 //! everything else as a full block.
+
+use std::io::{Read, Seek};
 
 use glam::Vec3;
 use hata_gen::Volume;
 
-use crate::scene::{Instance, Scene, linear, rgba};
+use crate::scene::{Instance, Scene, Skin, linear, rgba};
+use crate::textures::{Look, Textures};
 
 /// The colour of a block by its id (without the namespace), and whether light shows through.
 /// Stairs and slabs take the colour of the block they are made of (`stone_brick_stairs` →
@@ -116,22 +120,50 @@ fn stair_step(state: &str) -> Vec<([f32; 2], [f32; 2])> {
     }
 }
 
-/// The parts of one block at `p`.
-fn parts(p: Vec3, state: &str, out: &mut Scene) {
+/// Where a thin part lies in its block: against the side opposite to where it faces (a
+/// closed door, an open trapdoor), as the game's models put them. (min, size).
+fn against_back(facing: &str, thickness: f32) -> (Vec3, Vec3) {
+    match facing {
+        "north" => (
+            Vec3::new(0.0, 0.0, 1.0 - thickness),
+            Vec3::new(1.0, 1.0, thickness),
+        ),
+        "south" => (Vec3::ZERO, Vec3::new(1.0, 1.0, thickness)),
+        "west" => (
+            Vec3::new(1.0 - thickness, 0.0, 0.0),
+            Vec3::new(thickness, 1.0, 1.0),
+        ),
+        _ => (Vec3::ZERO, Vec3::new(thickness, 1.0, 1.0)),
+    }
+}
+
+/// Biome colour of a tinted texture (the game's plains foliage), sRGB.
+const FOLIAGE: u32 = 0x77ab2f;
+
+/// The parts of one block at `p`, wearing `look` when the jar gave one.
+fn parts(p: Vec3, state: &str, look: Option<Look>, out: &mut Scene) {
     let name = state
         .split('[')
         .next()
         .unwrap_or(state)
         .trim_start_matches("minecraft:");
-    let (hex, alpha) = colour(name);
+    let (hex, alpha) = match look {
+        // A textured block shows its texture; a tinted one takes the biome's colour.
+        Some(look) if look.skin.bits & (0x888888) != 0 => (FOLIAGE, 1.0),
+        Some(_) => (0xffffff, 1.0),
+        None => colour(name),
+    };
     let colour = linear(rgba(hex, alpha));
+    let skin = look.map_or(Skin::NONE, |l| l.skin);
     let push = |out: &mut Scene, instance: Instance| {
+        let instance = instance.with_skin(skin);
         if alpha < 1.0 {
             out.translucent.push(instance)
         } else {
             out.opaque.push(instance)
         }
     };
+    let pixel = 1.0 / 16.0;
     if name.ends_with("_stairs") {
         let top = property(state, "half") == Some("top");
         let (slab_y, step_y) = if top { (0.5, 0.0) } else { (0.0, 0.5) };
@@ -167,36 +199,91 @@ fn parts(p: Vec3, state: &str, out: &mut Scene) {
                 colour,
             ),
         );
-    } else if name == "glass_pane" || name.ends_with("_door") {
-        // A plate across the wall: along X when it joins east and west, else along Z.
-        let along_x = property(state, "east") == Some("true")
-            || matches!(property(state, "facing"), Some("north") | Some("south"));
-        let t = if name == "glass_pane" { 0.125 } else { 0.1875 };
+    } else if name.ends_with("_trapdoor") {
+        let thick = 3.0 * pixel;
+        let (min, size) = if property(state, "open") == Some("true") {
+            against_back(property(state, "facing").unwrap_or("north"), thick)
+        } else if property(state, "half") == Some("top") {
+            (Vec3::new(0.0, 1.0 - thick, 0.0), Vec3::new(1.0, thick, 1.0))
+        } else {
+            (Vec3::ZERO, Vec3::new(1.0, thick, 1.0))
+        };
+        push(out, Instance::aabb(p + min, size, colour));
+    } else if name.ends_with("_door") {
+        let (min, size) = against_back(property(state, "facing").unwrap_or("north"), 3.0 * pixel);
+        push(out, Instance::aabb(p + min, size, colour));
+    } else if name == "glass_pane" {
+        // A plate across the middle of the block, along the sides it joins.
+        let along_x = property(state, "east") == Some("true");
+        let t = 2.0 * pixel;
         let (min, size) = if along_x {
             (Vec3::new(0.0, 0.0, 0.5 - t / 2.0), Vec3::new(1.0, 1.0, t))
         } else {
             (Vec3::new(0.5 - t / 2.0, 0.0, 0.0), Vec3::new(t, 1.0, 1.0))
         };
         push(out, Instance::aabb(p + min, size, colour));
+    } else if let Some(plant) = name.strip_prefix("potted_") {
+        // The pot, 6 pixels wide and tall, and the plant in it.
+        let pot = Instance::aabb(
+            p + Vec3::new(5.0, 0.0, 5.0) * pixel,
+            Vec3::new(6.0, 6.0, 6.0) * pixel,
+            colour,
+        );
+        match look.and_then(|l| l.plant) {
+            Some(layer) => {
+                out.opaque.push(pot.with_skin(skin));
+                // Two crossed planes, as the game draws plants.
+                let plant_skin = Skin {
+                    layers: [layer; 6],
+                    bits: Skin::PART_UV,
+                };
+                let white = linear(rgba(0xffffff, 1.0));
+                let (lo, hi, y0) = (0.15, 0.85, 4.0 * pixel);
+                for (from, to) in [((lo, lo), (hi, hi)), ((hi, lo), (lo, hi))] {
+                    let origin = p + Vec3::new(from.0, y0, from.1);
+                    let ax = Vec3::new(to.0 - from.0, 0.0, to.1 - from.1);
+                    let ay = Vec3::new(0.0, 1.0 - y0, 0.0);
+                    let plane = Instance::slab(origin, ax, ay, 0.01, white).with_skin(plant_skin);
+                    out.opaque.push(plane);
+                }
+            }
+            None => {
+                out.opaque.push(Instance {
+                    color: linear(rgba(0xa65a36, 1.0)),
+                    ..pot
+                });
+                let green = if plant.contains("fern") {
+                    0x4f7f2c
+                } else {
+                    0x5f8f3a
+                };
+                out.opaque.push(Instance::aabb(
+                    p + Vec3::new(6.5, 6.0, 6.5) * pixel,
+                    Vec3::new(3.0, 7.0, 3.0) * pixel,
+                    linear(rgba(green, 1.0)),
+                ));
+            }
+        }
     } else {
         push(out, Instance::aabb(p, Vec3::ONE, colour));
     }
 }
 
-/// The scene of a town's blocks. Blocks hidden on all six sides by full blocks are left out.
-pub fn block_scene(volume: &Volume) -> Scene {
+/// Whether a block hides what is behind it on every side.
+fn opaque_block(state: &str) -> bool {
+    let n = state.split('[').next().unwrap_or(state);
+    !(n.ends_with("_stairs")
+        || (n.ends_with("_slab") && !state.contains("type=double"))
+        || n.ends_with("glass_pane")
+        || n.ends_with("_door")
+        || n.ends_with("_trapdoor")
+        || n.contains("leaves")
+        || n.contains("potted"))
+}
+
+fn scene_of(volume: &Volume, mut look: impl FnMut(&str) -> Option<Look>) -> Scene {
     let mut scene = Scene::default();
-    let solid = |at: [i32; 3]| {
-        volume.get(at).is_some_and(|s| {
-            let n = s.split('[').next().unwrap_or(s);
-            !(n.ends_with("_stairs")
-                || (n.ends_with("_slab") && !s.contains("type=double"))
-                || n.ends_with("glass_pane")
-                || n.ends_with("_door")
-                || n.contains("leaves")
-                || n.contains("potted"))
-        })
-    };
+    let solid = |at: [i32; 3]| volume.get(at).is_some_and(opaque_block);
     for (at, state) in volume.iter() {
         let [x, y, z] = at;
         let around = [
@@ -210,9 +297,22 @@ pub fn block_scene(volume: &Volume) -> Scene {
         if around.iter().all(|&n| solid(n)) {
             continue;
         }
-        parts(Vec3::new(x as f32, y as f32, z as f32), state, &mut scene);
+        let p = Vec3::new(x as f32, y as f32, z as f32);
+        parts(p, state, look(state), &mut scene);
     }
     scene
+}
+
+/// The scene of a town's blocks in the fallback colours. Blocks hidden on all six sides by full
+/// blocks are left out.
+pub fn block_scene(volume: &Volume) -> Scene {
+    scene_of(volume, |_| None)
+}
+
+/// The scene of a town's blocks wearing Minecraft's textures where the jar knows the block, in
+/// colours where it does not. Textures the blocks need are added to `textures`' atlas.
+pub fn textured_block_scene<R: Read + Seek>(volume: &Volume, textures: &mut Textures<R>) -> Scene {
+    scene_of(volume, |state| textures.look(state))
 }
 
 #[cfg(test)]
@@ -243,6 +343,7 @@ mod tests {
         parts(
             Vec3::ZERO,
             "minecraft:spruce_stairs[facing=north,half=bottom]",
+            None,
             &mut scene,
         );
         assert_eq!(scene.opaque.len(), 2);

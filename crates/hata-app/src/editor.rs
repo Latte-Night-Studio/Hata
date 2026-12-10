@@ -16,7 +16,10 @@ use gpui::{
 use hata_core::{
     Cell, Document, Hit, Plan, Project, Ray, Stroke, Tool, pick, pick_at_level, plane_cell, style,
 };
-use hata_render::{Camera, Ghost, Renderer, block_field, block_scene, frame_scene};
+use hata_render::{
+    Camera, Ghost, Renderer, Scene, Textures, block_field, block_scene, frame_scene,
+    textured_block_scene,
+};
 
 actions!(
     hata,
@@ -186,6 +189,28 @@ pub struct Editor {
     bench: Option<Bench>,
     updates: crate::updates::Updates,
     view: View,
+    /// Minecraft's textures from the user's jar, when one was found and read.
+    textures: Option<Textures>,
+    /// What the house view wears, for the panel.
+    looks_from: SharedString,
+}
+
+/// The user's Minecraft jar opened for its textures, and a line saying what the view wears.
+fn open_textures() -> (Option<Textures>, SharedString) {
+    match hata_mc::find_client_jar() {
+        None => (
+            None,
+            "Кольори: Minecraft не знайдено (Prism, офіційний лаунчер або HATA_MINECRAFT_JAR)."
+                .into(),
+        ),
+        Some(jar) => match Textures::open(&jar) {
+            Ok(textures) => (
+                Some(textures),
+                format!("Текстури Minecraft {} з вашого jar.", jar.version).into(),
+            ),
+            Err(e) => (None, format!("Кольори: jar не прочитано: {e}").into()),
+        },
+    }
 }
 
 impl Editor {
@@ -213,6 +238,7 @@ impl Editor {
         } else if !doc.plan().is_empty() {
             camera.frame(doc.plan(), doc.style());
         }
+        let (textures, looks_from) = open_textures();
         let message = open_error.as_ref().map(|e| {
             SharedString::from(format!(
                 "Не відкрито {}: {e}. Збереження вимкнено.",
@@ -241,6 +267,8 @@ impl Editor {
             bench,
             updates: Default::default(),
             view: View::Frame,
+            textures,
+            looks_from,
         }
     }
 
@@ -480,29 +508,8 @@ impl Editor {
         }
         let style = self.doc.style();
         // The scene is built and uploaded only when it changed; a camera move just draws.
-        let scene = (self.frame_key.map(|k| k.revision) != Some(self.revision)).then(|| {
-            if let Some(n) = self.bench.as_ref().and_then(|b| b.blocks) {
-                return block_field(n).0;
-            }
-            let plan = self.shown_plan();
-            match self.view {
-                View::Frame => {
-                    let (seed, rerolls) = (self.doc.seed(), self.doc.rerolls());
-                    let rises = hata_gen::roof_rises(&plan, style, seed, rerolls);
-                    frame_scene(&plan, style, &hata_gen::measure(&plan), &rises, &self.ghost)
-                }
-                View::House => {
-                    let volume =
-                        hata_gen::build_town(&plan, style, self.doc.seed(), self.doc.rerolls());
-                    let mut scene = block_scene(&volume);
-                    // The brush's preview shows over the blocks too.
-                    let ghost = frame_scene(&Plan::default(), style, &[], &[], &self.ghost);
-                    scene.opaque.extend(ghost.opaque);
-                    scene.translucent.extend(ghost.translucent);
-                    scene
-                }
-            }
-        });
+        let scene =
+            (self.frame_key.map(|k| k.revision) != Some(self.revision)).then(|| self.build_scene());
         let Ok(renderer) = &mut self.renderer else {
             return None;
         };
@@ -526,6 +533,43 @@ impl Editor {
         }
         self.frame_key = Some(key);
         Some(frame)
+    }
+
+    /// The scene of the current view: the frame, or the houses in blocks (in Minecraft's
+    /// textures when the jar was read, the atlas uploaded again when it grew).
+    fn build_scene(&mut self) -> Scene {
+        if let Some(n) = self.bench.as_ref().and_then(|b| b.blocks) {
+            return block_field(n).0;
+        }
+        let style = self.doc.style();
+        let plan = self.shown_plan();
+        let (seed, rerolls) = (self.doc.seed(), self.doc.rerolls());
+        match self.view {
+            View::Frame => {
+                let rises = hata_gen::roof_rises(&plan, style, seed, rerolls);
+                frame_scene(&plan, style, &hata_gen::measure(&plan), &rises, &self.ghost)
+            }
+            View::House => {
+                let volume = hata_gen::build_town(&plan, style, seed, rerolls);
+                let mut scene = match &mut self.textures {
+                    Some(textures) => {
+                        let scene = textured_block_scene(&volume, textures);
+                        if let Ok(renderer) = &mut self.renderer
+                            && renderer.atlas_layers() != textures.atlas().len()
+                        {
+                            renderer.set_atlas(textures.atlas());
+                        }
+                        scene
+                    }
+                    None => block_scene(&volume),
+                };
+                // The brush's preview shows over the blocks too.
+                let ghost = frame_scene(&Plan::default(), style, &[], &[], &self.ghost);
+                scene.opaque.extend(ghost.opaque);
+                scene.translucent.extend(ghost.translucent);
+                scene
+            }
+        }
     }
 
     fn viewport(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1052,6 +1096,12 @@ impl Editor {
                 plain_button("export", "Експорт .schem", true)
                     .debug_selector(|| "export".into())
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.export(cx))),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(Theme::MUTED))
+                    .child(self.looks_from.clone()),
             )
     }
 }

@@ -3,6 +3,7 @@ use std::sync::mpsc;
 
 use glam::Vec3;
 
+use crate::atlas::{Atlas, TEXTURE_SIZE};
 use crate::scene::{INSTANCE_BYTES, Instance, linear, rgba};
 use crate::{Camera, Scene};
 
@@ -139,7 +140,11 @@ pub struct Renderer {
     /// Whether frames can be read back: only for a renderer with a device of its own.
     owns_device: bool,
     globals: wgpu::Buffer,
+    bind_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
+    sampler: wgpu::Sampler,
+    /// Layers in the atlas on the GPU.
+    atlas_layers: usize,
     ground: wgpu::RenderPipeline,
     opaque: wgpu::RenderPipeline,
     translucent: wgpu::RenderPipeline,
@@ -241,16 +246,44 @@ impl Renderer {
         });
         let layout_globals = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        // Block textures stay crisp up close and calm in the distance, as in the game.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("atlas"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
         });
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
@@ -258,21 +291,19 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("globals"),
-            layout: &layout_globals,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals.as_entire_binding(),
-            }],
-        });
+        // Until a jar's textures come, one white layer: every part shows its colour.
+        let mut blank = Atlas::default();
+        blank.push(vec![255; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize]);
+        let bind_group =
+            Self::bind_atlas(&device, &queue, &layout_globals, &globals, &sampler, &blank);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene"),
             bind_group_layouts: &[Some(&layout_globals)],
             immediate_size: 0,
         });
         let part_attributes = wgpu::vertex_attr_array![
-            0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3, 4 => Float32x4
+            0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3, 4 => Float32x4,
+            5 => Uint32x4
         ];
         let part_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: INSTANCE_BYTES as u64,
@@ -360,7 +391,10 @@ impl Renderer {
             samples,
             owns_device,
             globals,
+            bind_layout: layout_globals,
             bind_group,
+            sampler,
+            atlas_layers: 0,
             ground,
             opaque,
             translucent,
@@ -537,6 +571,103 @@ impl Renderer {
             b: sky[2] as f64,
             a: 1.0,
         }
+    }
+
+    /// The bind group of the globals and an atlas uploaded with all its mip levels.
+    fn bind_atlas(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        globals: &wgpu::Buffer,
+        sampler: &wgpu::Sampler,
+        atlas: &Atlas,
+    ) -> wgpu::BindGroup {
+        let layers = atlas.len().max(1) as u32;
+        let levels = TEXTURE_SIZE.ilog2() + 1;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("atlas"),
+            size: wgpu::Extent3d {
+                width: TEXTURE_SIZE,
+                height: TEXTURE_SIZE,
+                depth_or_array_layers: layers,
+            },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            // The game's PNGs are sRGB; sampling gives linear light, as the shader works in.
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
+        });
+        for layer in 0..atlas.len() {
+            for (level, pixels) in atlas.mips(layer).iter().enumerate() {
+                let side = TEXTURE_SIZE >> level;
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: level as u32,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: layer as u32,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    pixels,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(side * 4),
+                        rows_per_image: Some(side),
+                    },
+                    wgpu::Extent3d {
+                        width: side,
+                        height: side,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("globals"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        })
+    }
+
+    /// Use these block textures from now on. Parts name their layers in their [`crate::Skin`].
+    pub fn set_atlas(&mut self, atlas: &Atlas) {
+        self.bind_group = Self::bind_atlas(
+            &self.device,
+            &self.queue,
+            &self.bind_layout,
+            &self.globals,
+            &self.sampler,
+            atlas,
+        );
+        self.atlas_layers = atlas.len();
+    }
+
+    /// Layers of the atlas in use (0 before [`Renderer::set_atlas`]).
+    pub fn atlas_layers(&self) -> usize {
+        self.atlas_layers
     }
 
     /// Make `scene` the one drawn from now on. The solid parts go to the GPU here, once, so a

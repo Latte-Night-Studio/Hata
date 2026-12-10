@@ -1,7 +1,14 @@
-//! What Hata knows about Minecraft. So far: whether a block state is one the game has, judged
-//! by the game's own report (`java -DbundlerMainClass=net.minecraft.data.Main -jar
-//! <client or server jar> --reports` writes `generated/reports/blocks.json`). The report is
-//! Mojang's data: it is read from the user's machine, never shipped (`CONCEPT.md`).
+//! What Hata knows about Minecraft: whether a block state is one the game has, judged by the
+//! game's own report (`java -DbundlerMainClass=net.minecraft.data.Main -jar <client or server
+//! jar> --reports` writes `generated/reports/blocks.json`), and what a block looks like, read
+//! from the client jar the user already has ([`find_client_jar`], [`Assets`]). Both are
+//! Mojang's data: read on the user's machine, never shipped (`CONCEPT.md`).
+
+mod assets;
+mod jar;
+
+pub use assets::{AssetError, Assets, BlockLook, Pixels, SIDES, SideLook, TEXTURE_SIZE, frame};
+pub use jar::{ClientJar, JAR_VARIABLE, Launcher, find_client_jar, newest, release};
 
 use std::collections::BTreeMap;
 use std::fmt;

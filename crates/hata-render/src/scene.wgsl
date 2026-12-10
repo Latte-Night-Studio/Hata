@@ -1,5 +1,6 @@
 // Hata's view: a ground with a module grid, and instanced parallelepipeds (beams, fills, roof
-// planes) lit by one sun and a sky.
+// planes, blocks) lit by one sun and a sky. A side of a part shows its colour, or a layer of the
+// block atlas (Minecraft's textures, read from the user's jar).
 
 struct Globals {
     view_proj: mat4x4<f32>,
@@ -30,6 +31,32 @@ fn finish(color: vec4<f32>) -> vec4<f32> {
 }
 
 @group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var atlas: texture_2d_array<f32>;
+@group(0) @binding(2) var atlas_sampler: sampler;
+
+const NO_LAYER: u32 = 0xffffu;
+const SWAP: u32 = 1u;
+const FLIP_U: u32 = 2u;
+const FLIP_V: u32 = 4u;
+const TINT: u32 = 8u;
+const PART_UV: u32 = 0x1000000u;
+
+// The directions u and v grow along on each side (the game's defaults: hata_mc::frame).
+var<private> FACE_U: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
+    vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, 0.0, 1.0),
+    vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(1.0, 0.0, 0.0),
+    vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-1.0, 0.0, 0.0),
+);
+var<private> FACE_V: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
+    vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, -1.0, 0.0),
+    vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, -1.0),
+    vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, -1.0, 0.0),
+);
+
+// How far along `axis` (a unit axis, either sign) a point of the unit cell lies, from 0 to 1.
+fn along(axis: vec3<f32>, p: vec3<f32>) -> f32 {
+    return dot(axis, p) + select(0.0, 1.0, axis.x + axis.y + axis.z < 0.0);
+}
 
 var<private> FACE_NORMAL: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
     vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-1.0, 0.0, 0.0),
@@ -55,6 +82,8 @@ struct Part {
     @location(2) ay: vec3<f32>,
     @location(3) az: vec3<f32>,
     @location(4) color: vec4<f32>,
+    // Two atlas layers in each of x, y, z (sides in FACE_NORMAL order); w: four bits a side.
+    @location(5) skin: vec4<u32>,
 };
 
 struct PartOut {
@@ -62,6 +91,9 @@ struct PartOut {
     @location(0) color: vec4<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) world: vec3<f32>,
+    @location(3) uv: vec2<f32>,
+    @location(4) @interpolate(flat) layer: u32,
+    @location(5) @interpolate(flat) bits: u32,
 };
 
 @vertex
@@ -77,6 +109,25 @@ fn part_vs(@builtin(vertex_index) index: u32, part: Part) -> PartOut {
     out.color = part.color;
     out.normal = normalize(normal);
     out.world = world;
+    let packed = part.skin[face / 2u];
+    out.layer = (packed >> (16u * (face % 2u))) & 0xffffu;
+    out.bits = (part.skin.w >> (4u * face)) & 0xfu;
+    // Where on the side this corner is: over the block the part stands in, so a half slab
+    // shows half a texture; or over the part itself, for planes that lie across their block.
+    var p = world - floor(part.origin + vec3<f32>(0.001));
+    if (part.skin.w & PART_UV) != 0u {
+        p = corner;
+    }
+    let s = along(FACE_U[face], p);
+    let t = along(FACE_V[face], p);
+    var uv = select(vec2<f32>(s, t), vec2<f32>(t, s), (out.bits & SWAP) != 0u);
+    if (out.bits & FLIP_U) != 0u {
+        uv.x = 1.0 - uv.x;
+    }
+    if (out.bits & FLIP_V) != 0u {
+        uv.y = 1.0 - uv.y;
+    }
+    out.uv = uv;
     return out;
 }
 
@@ -95,7 +146,19 @@ fn fog(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn part_fs(in: PartOut) -> @location(0) vec4<f32> {
-    return finish(vec4<f32>(fog(lit(in.color.rgb, in.normal), in.world), in.color.a));
+    // Sampled on every fragment (texture sampling needs uniform control flow), used where the
+    // side has a layer.
+    let last = textureNumLayers(atlas) - 1u;
+    let texel = textureSample(atlas, atlas_sampler, in.uv, min(in.layer, last));
+    var base = in.color;
+    if in.layer != NO_LAYER {
+        if texel.a < 0.5 {
+            discard;
+        }
+        let tint = select(vec3<f32>(1.0), in.color.rgb, (in.bits & TINT) != 0u);
+        base = vec4<f32>(texel.rgb * tint, 1.0);
+    }
+    return finish(vec4<f32>(fog(lit(base.rgb, in.normal), in.world), base.a));
 }
 
 struct GroundOut {

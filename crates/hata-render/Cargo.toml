@@ -9,12 +9,15 @@ repository.workspace = true
 [dependencies]
 hata-core.workspace = true
 hata-gen.workspace = true
+hata-mc.workspace = true
 glam.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
 
 [dev-dependencies]
 naga = { version = "31", features = ["wgsl-in"] }
+zip.workspace = true
+image.workspace = true
 
 [lints]
 workspace = true
