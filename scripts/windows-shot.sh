@@ -42,11 +42,15 @@ scp -q "$ps1" "$host:hata-run/shot.ps1"
 rm -f "$ps1"
 ssh "$host" "
   \$dir = (Resolve-Path hata-run).Path
-  schtasks /Create /F /TN HataShot /SC ONCE /ST 23:59 /IT /RU $user /TR \"powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \$dir\\shot.ps1\" | Out-Null
-  schtasks /Run /TN HataShot | Out-Null
+  # schtasks makes tasks that wait for mains power: on battery they stay Queued.
+  \$action = New-ScheduledTaskAction -Execute powershell -Argument \"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \$dir\\shot.ps1\"
+  \$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
+  \$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+  Register-ScheduledTask -TaskName HataShot -Action \$action -Principal \$principal -Settings \$settings -Force | Out-Null
+  Start-ScheduledTask -TaskName HataShot
   \$t = 0; while (-not (Test-Path hata-run\\done.txt) -and \$t -lt $((wait_s + 30))) { Start-Sleep 1; \$t++ }
-  if (-not (Test-Path hata-run\\done.txt)) { schtasks /Query /TN HataShot /V /FO LIST | Select-String 'Last Result|Status|Logon Mode' }
-  schtasks /Delete /F /TN HataShot | Out-Null
+  if (-not (Test-Path hata-run\\done.txt)) { Get-ScheduledTask -TaskName HataShot | Select-Object State; Get-ScheduledTaskInfo -TaskName HataShot | Select-Object LastTaskResult }
+  Unregister-ScheduledTask -TaskName HataShot -Confirm:\$false
   if (Test-Path hata-run\\done.txt) { Get-Content hata-run\\done.txt } else { 'no shot: the task did not finish' }
   if ((Test-Path hata-run\\stdout.txt) -and (Get-Item hata-run\\stdout.txt).Length -gt 0) { Get-Content hata-run\\stdout.txt }
   if ((Test-Path hata-run\\stderr.txt) -and (Get-Item hata-run\\stderr.txt).Length -gt 0) { 'stderr:'; Get-Content hata-run\\stderr.txt -Tail 20 }
