@@ -193,7 +193,7 @@ fn a_drag_keeps_to_its_level_and_builds_only_on_support() {
     let plan: Plan = [c(0, 0, 0), c(1, 0, 0)].into_iter().collect();
     // Press on the roof of (0,0,0): the stroke builds on level 1.
     let hit = pick(&plan, &MEDIEVAL, down(3.5, 3.5)).unwrap();
-    let mut stroke = Stroke::begin(Tool::Build, &plan, &MEDIEVAL, hit).unwrap();
+    let mut stroke = Stroke::begin(Tool::Build, 1, &plan, &MEDIEVAL, hit).unwrap();
     assert_eq!(stroke.level(), 1);
     assert_eq!(
         stroke.drag_to(&plan, c(1, 1, 0)),
@@ -220,7 +220,7 @@ fn a_drag_keeps_to_its_level_and_builds_only_on_support() {
 fn a_fast_drag_fills_the_cells_it_jumped_over() {
     let plan = Plan::default();
     let hit = pick(&plan, &MEDIEVAL, down(3.5, 3.5)).unwrap();
-    let mut stroke = Stroke::begin(Tool::Build, &plan, &MEDIEVAL, hit).unwrap();
+    let mut stroke = Stroke::begin(Tool::Build, 1, &plan, &MEDIEVAL, hit).unwrap();
     assert_eq!(stroke.drag_to(&plan, c(4, 0, 0)), 4);
     assert_eq!(stroke.drag_to(&plan, c(4, 0, 2)), 2);
     let expected = [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (4, 1), (4, 2)];
@@ -236,14 +236,17 @@ fn an_erasing_drag_takes_only_its_own_level() {
         dir: Vec3::new(0.0, 0.0, 1.0),
     };
     let hit = pick(&plan, &MEDIEVAL, ray).unwrap();
-    let mut stroke = Stroke::begin(Tool::Erase, &plan, &MEDIEVAL, hit).unwrap();
+    let mut stroke = Stroke::begin(Tool::Erase, 1, &plan, &MEDIEVAL, hit).unwrap();
     assert_eq!(stroke.level(), 0);
     assert_eq!(stroke.drag_to(&plan, c(0, 1, 0)), 0);
     assert_eq!(stroke.drag_to(&plan, c(1, 0, 0)), 1);
     assert_eq!(stroke.command(), erase(&[c(0, 0, 0), c(1, 0, 0)]));
     // A press on bare ground erases nothing.
     let ground = pick(&plan, &MEDIEVAL, down(30.5, 30.5)).unwrap();
-    assert_eq!(Stroke::begin(Tool::Erase, &plan, &MEDIEVAL, ground), None);
+    assert_eq!(
+        Stroke::begin(Tool::Erase, 1, &plan, &MEDIEVAL, ground),
+        None
+    );
 }
 
 #[test]
@@ -338,4 +341,70 @@ fn a_reroll_counts_on_one_module_and_undo_takes_it_back() {
     let replayed = Document::from_project(&Project::from_json(&json).unwrap()).unwrap();
     assert_eq!(replayed.town(), doc.town());
     assert!(json.contains("\"reroll\""), "{json}");
+}
+
+fn sorted(cells: &[Cell]) -> Vec<(i32, i32, i32)> {
+    let mut v: Vec<(i32, i32, i32)> = cells.iter().map(|c| (c.x, c.y, c.z)).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_wider_brush_paints_a_square_around_the_pointer_where_it_may() {
+    // Radius 2: a square of 3 × 3 modules around the cell under the pointer.
+    let empty = Plan::default();
+    let ground = pick(&empty, &MEDIEVAL, down(10.5, 10.5)).unwrap(); // cell (1, 0, 1)
+    let stroke = Stroke::begin(Tool::Build, 2, &empty, &MEDIEVAL, ground).unwrap();
+    let mut square: Vec<(i32, i32, i32)> = (0..3)
+        .flat_map(|x| (0..3).map(move |z| (x, 0, z)))
+        .collect();
+    square.sort();
+    assert_eq!(sorted(stroke.cells()), square);
+    assert_eq!(
+        stroke.cells()[0],
+        c(1, 0, 1),
+        "the cell under the pointer first"
+    );
+    // Radius 3: 5 × 5; larger radii are clamped to it.
+    let big = Stroke::reach(Tool::Build, 3, &empty, &MEDIEVAL, ground);
+    assert_eq!(big.len(), 25);
+    assert_eq!(
+        Stroke::reach(Tool::Build, 9, &empty, &MEDIEVAL, ground).len(),
+        25
+    );
+    assert_eq!(
+        hata_core::square(c(0, 0, 0), 9).count(),
+        25,
+        "the square itself is clamped"
+    );
+    assert_eq!(hata_core::square(c(0, 0, 0), 0).count(), 1);
+    // On a roof, only where a module stands below; the pressed one may hang over an edge.
+    let house: Plan = [c(0, 0, 0), c(1, 0, 0)].into_iter().collect();
+    let roof = pick(&house, &MEDIEVAL, down(3.5, 3.5)).unwrap(); // on (0,0,0)
+    let up = Stroke::reach(Tool::Build, 2, &house, &MEDIEVAL, roof);
+    assert_eq!(sorted(&up), vec![(0, 1, 0), (1, 1, 0)]);
+    // Dragging paints a band as wide as the brush, without gaps.
+    let mut band = Stroke::begin(Tool::Build, 2, &empty, &MEDIEVAL, ground).unwrap();
+    band.drag_to(&empty, c(5, 0, 1));
+    let cells = sorted(band.cells());
+    for x in 0..=6 {
+        for z in 0..=2 {
+            assert!(cells.contains(&(x, 0, z)), "gap at ({x}, {z})");
+        }
+    }
+    assert_eq!(cells.len(), 21, "nothing outside the band");
+    // Erasing takes only modules that are there, on the stroke's level.
+    let town: Plan = [c(0, 0, 0), c(1, 0, 0), c(0, 1, 0), c(4, 0, 4)]
+        .into_iter()
+        .collect();
+    let ray = Ray {
+        origin: Vec3::new(3.5, 3.0, -30.0),
+        dir: Vec3::new(0.0, 0.0, 1.0),
+    };
+    let on = pick(&town, &MEDIEVAL, ray).unwrap(); // the side of (0,0,0)
+    let erased = Stroke::reach(Tool::Erase, 2, &town, &MEDIEVAL, on);
+    assert_eq!(sorted(&erased), vec![(0, 0, 0), (1, 0, 0)]);
+    // One stroke is still one command.
+    let stroke = Stroke::begin(Tool::Erase, 2, &town, &MEDIEVAL, on).unwrap();
+    assert!(matches!(stroke.command(), Command::Erase { cells } if cells.len() == 2));
 }

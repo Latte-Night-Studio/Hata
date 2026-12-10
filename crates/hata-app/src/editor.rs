@@ -24,8 +24,19 @@ use hata_render::{
 actions!(
     hata,
     [
-        ToolBuild, ToolErase, ToolDice, Undo, Redo, Save, FrameAll, Cancel, ToggleView, Reroll,
-        Export
+        ToolBuild,
+        ToolErase,
+        ToolDice,
+        Undo,
+        Redo,
+        Save,
+        FrameAll,
+        Cancel,
+        ToggleView,
+        Reroll,
+        Export,
+        BrushBigger,
+        BrushSmaller
     ]
 );
 
@@ -42,6 +53,8 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("2", ToolErase, context),
         KeyBinding::new("d", ToolDice, context),
         KeyBinding::new("3", ToolDice, context),
+        KeyBinding::new("]", BrushBigger, context),
+        KeyBinding::new("[", BrushSmaller, context),
         KeyBinding::new("ctrl-z", Undo, context),
         KeyBinding::new("ctrl-shift-z", Redo, context),
         KeyBinding::new("ctrl-y", Redo, context),
@@ -170,6 +183,8 @@ pub struct Editor {
     /// Why the file at `path` could not be opened; saving is refused so it is not overwritten.
     open_error: Option<String>,
     brush: Brush,
+    /// The brush's radius: it paints a square of `2r − 1` modules a side.
+    radius: u32,
     camera: Camera,
     stroke: Option<Stroke>,
     ghost: Vec<Ghost>,
@@ -260,6 +275,7 @@ impl Editor {
             path,
             open_error,
             brush: Brush::Paint(Tool::Build),
+            radius: 1,
             camera,
             stroke: None,
             ghost: Vec::new(),
@@ -322,19 +338,19 @@ impl Editor {
             return Vec::new();
         };
         match (self.brush, hit) {
-            (Brush::Paint(Tool::Build), hit) => hit
-                .build_target()
-                .filter(|&c| !plan.contains(c) && (0..=style.max_level).contains(&c.y))
-                .map(Ghost::Build)
+            (Brush::Paint(tool), hit) => Stroke::reach(tool, self.radius, plan, style, hit)
                 .into_iter()
+                .map(match tool {
+                    Tool::Build => Ghost::Build,
+                    Tool::Erase => Ghost::Erase,
+                })
                 .collect(),
-            (Brush::Paint(Tool::Erase), Hit::Module { cell, .. }) => vec![Ghost::Erase(cell)],
             (Brush::Dice, Hit::Module { cell, .. }) => hata_gen::houses(plan)
                 .into_iter()
                 .find(|h| h.modules.contains(&cell))
                 .map(|h| h.modules.into_iter().map(Ghost::Dice).collect())
                 .unwrap_or_default(),
-            (_, Hit::Ground { .. }) => Vec::new(),
+            (Brush::Dice, Hit::Ground { .. }) => Vec::new(),
         }
     }
 
@@ -349,6 +365,17 @@ impl Editor {
 
     fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.set_brush(Brush::Paint(tool), cx);
+    }
+
+    /// Make the brush paint squares of `2r − 1` modules a side (r from 1 to `MAX_RADIUS`).
+    fn set_radius(&mut self, radius: u32, cx: &mut Context<Self>) {
+        let radius = radius.clamp(1, hata_core::MAX_RADIUS);
+        if self.stroke.is_none() && radius != self.radius {
+            self.radius = radius;
+            self.ghost.clear();
+            self.changed();
+            cx.notify();
+        }
     }
 
     /// Roll the dice of the house holding `cell` again: one command, so undo brings it back.
@@ -383,7 +410,7 @@ impl Editor {
                 let (plan, style) = (self.doc.plan(), self.doc.style());
                 match (self.brush, pick(plan, style, self.ray_at(event.position))) {
                     (Brush::Paint(tool), Some(hit)) => {
-                        self.stroke = Stroke::begin(tool, plan, style, hit);
+                        self.stroke = Stroke::begin(tool, self.radius, plan, style, hit);
                         self.ghost.clear();
                         self.changed();
                     }
@@ -717,6 +744,7 @@ impl Editor {
                     cx.listener(|this, _: &ClickEvent, _, cx| this.set_brush(Brush::Dice, cx)),
                 ),
             )
+            .child(self.radius_row(cx))
             .child(div().text_xs().text_color(rgb(Theme::MUTED)).child(format!(
                 "Модуль {w}×{w}×{h}. Верхній модуль стосу — з дахом; який дах, вирішують \
                  кубики будинку.",
@@ -758,6 +786,7 @@ impl Editor {
             .child(heading("КЕРУВАННЯ"))
             .child(hint("ЛКМ", "поставити / стерти"))
             .child(hint("D, ЛКМ", "нові кубики будинку"))
+            .child(hint("[ / ]", "менший / більший пензель"))
             .child(hint("ЛКМ, протяг", "ряд на тому ж рівні"))
             .child(hint("ПКМ, протяг", "обертати"))
             .child(hint("СКМ / Shift+ПКМ", "зсунути"))
@@ -1065,6 +1094,45 @@ impl Editor {
         cx.notify();
     }
 
+    /// The brush's size: one button for each radius, the current one lit.
+    fn radius_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut row = div().flex().gap_1().items_center().child(
+            div()
+                .text_xs()
+                .text_color(rgb(Theme::MUTED))
+                .child("Розмір"),
+        );
+        for r in 1..=hata_core::MAX_RADIUS {
+            let side = 2 * r - 1;
+            let label: SharedString = format!("{side}×{side}").into();
+            let active = self.radius == r;
+            let (bg, fg) = if active {
+                (Theme::BUILD, Theme::ON_ACCENT)
+            } else {
+                (Theme::BUTTON, Theme::TEXT)
+            };
+            row = row.child(
+                div()
+                    .id(("radius", r as usize))
+                    .debug_selector(move || format!("radius-{r}"))
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgb(bg))
+                    .text_color(rgb(fg))
+                    .text_xs()
+                    .child(label)
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.set_radius(r, cx)),
+                    ),
+            );
+        }
+        row
+    }
+
     fn view_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
@@ -1198,6 +1266,12 @@ impl Render for Editor {
             .on_action(cx.listener(|this, _: &ToolBuild, _, cx| this.set_tool(Tool::Build, cx)))
             .on_action(cx.listener(|this, _: &ToolErase, _, cx| this.set_tool(Tool::Erase, cx)))
             .on_action(cx.listener(|this, _: &ToolDice, _, cx| this.set_brush(Brush::Dice, cx)))
+            .on_action(
+                cx.listener(|this, _: &BrushBigger, _, cx| this.set_radius(this.radius + 1, cx)),
+            )
+            .on_action(cx.listener(|this, _: &BrushSmaller, _, cx| {
+                this.set_radius(this.radius.saturating_sub(1), cx)
+            }))
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
             .on_action(cx.listener(|this, _: &Save, _, cx| {
@@ -1573,6 +1647,48 @@ mod tests {
         );
         cx.simulate_keystrokes("b 3");
         assert_eq!(editor.read_with(cx, |e, _| e.brush), Brush::Dice);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_wider_brush_builds_a_square_in_one_click_and_one_undo() {
+        let path =
+            std::env::temp_dir().join(format!("hata-editor-radius-{}.json", std::process::id()));
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (editor, cx) = app.add_window_view({
+            let path = path.clone();
+            |window, cx| Editor::new(path, None, window, cx)
+        });
+        draw(cx);
+        cx.simulate_keystrokes("]");
+        assert_eq!(editor.read_with(cx, |e, _| e.radius), 2);
+        cx.simulate_keystrokes("] ] ]");
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.radius),
+            3,
+            "no wider than 5 × 5"
+        );
+        cx.simulate_keystrokes("[");
+        assert_eq!(editor.read_with(cx, |e, _| e.radius), 2);
+        click_on(cx, "radius-1");
+        assert_eq!(editor.read_with(cx, |e, _| e.radius), 1);
+        click_on(cx, "radius-2");
+        assert_eq!(editor.read_with(cx, |e, _| e.radius), 2);
+        draw(cx);
+        // Over the ground, the preview shows the whole square; a click builds it.
+        let at = pixel(&editor, cx, ground(1, 1));
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        assert_eq!(editor.read_with(cx, |e, _| e.ghost.len()), 9);
+        click(cx, at);
+        let mut built = modules(&editor, cx);
+        built.sort_by_key(|c| (c.x, c.z));
+        let square: Vec<Cell> = (0..3)
+            .flat_map(|x| (0..3).map(move |z| Cell::new(x, 0, z)))
+            .collect();
+        assert_eq!(built, square);
+        cx.simulate_keystrokes("ctrl-z");
+        assert!(modules(&editor, cx).is_empty(), "one click, one undo");
         let _ = std::fs::remove_file(&path);
     }
 }

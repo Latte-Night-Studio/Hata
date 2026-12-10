@@ -19,5 +19,5 @@ pub use document::Document;
 pub use pick::{Hit, Ray, pick, pick_at_level, plane_cell};
 pub use plan::Plan;
 pub use project::{FORMAT, Project, ProjectError, VERSION};
-pub use stroke::{Stroke, Tool};
+pub use stroke::{MAX_RADIUS, Stroke, Tool, square};
 pub use style::Style;
