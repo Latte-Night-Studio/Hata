@@ -1,5 +1,9 @@
 # A tag v<version> publishes a release that every Hata copy can install (docs/updates.md):
 # the editor for Linux and Windows, and hata-manifest.json describing both.
+#
+# Only the last job can write to the repository. Third-party actions are pinned to commits, not
+# to tags that can be moved. The manifest is computed in a job without write access, from the
+# built archives, and each archive is installed the way clients will before it is described.
 name: Release
 
 on:
@@ -7,7 +11,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -15,14 +19,19 @@ env:
 
 jobs:
   version:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.check.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - id: check
         name: The tag matches the version in Cargo.toml
-        run: echo "version=$(scripts/check-version.sh "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
+        # A plain assignment, so a failing check fails the step.
+        run: |
+          version=$(scripts/check-version.sh "$GITHUB_REF_NAME")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
@@ -30,15 +39,19 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - os: ubuntu-latest
+          # A pinned image keeps the glibc floor of the Linux build where it is (Ubuntu 24.04:
+          # glibc 2.39); a retired image fails loudly instead of raising it quietly.
+          - os: ubuntu-24.04
             name: linux-x86_64
             exe: hata
-          - os: windows-latest
+          - os: windows-2022
             name: windows-x86_64
             exe: hata.exe
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Linux packages
         if: runner.os == 'Linux'
         run: |
@@ -47,7 +60,8 @@ jobs:
             libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev
       - name: Toolchain from rust-toolchain.toml
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # On Windows the MSVC runtime is linked statically (.cargo/config.toml).
       - run: cargo build --release -p hata-app
       - name: Package (Linux)
         if: runner.os == 'Linux'
@@ -60,24 +74,30 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Path target/release/${{ matrix.exe }} -DestinationPath "dist/hata-${{ needs.version.outputs.version }}-${{ matrix.name }}.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.name }}
           path: dist/*.zip
 
-  publish:
+  manifest:
     needs: [version, build]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: The annotated tag, still on the commit that triggered the run
+        run: |
+          git fetch --no-tags --depth=1 --force origin "+$GITHUB_REF:$GITHUB_REF"
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$GITHUB_SHA" || { echo "the tag moved" >&2; exit 1; }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
       - name: Toolchain from rust-toolchain.toml
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - name: Manifest (sizes and digests computed from the files themselves)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Manifest (sizes and digests from the files; each file installed like a client would)
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
@@ -91,13 +111,31 @@ jobs:
           cargo run --release -p hata-cli -- release-manifest "$VERSION" "$channel" \
             "editor:x86_64-unknown-linux-gnu,linux-x86_64:dist/hata-$VERSION-linux-x86_64.zip:hata" \
             "editor:x86_64-pc-windows-msvc,x86_64-pc-windows-gnu,windows-x86_64:dist/hata-$VERSION-windows-x86_64.zip:hata.exe" \
-            --notes "$notes" > dist/hata-manifest.json
-          cat dist/hata-manifest.json
+            --notes "$notes" --published "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > hata-manifest.json
+          cat hata-manifest.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: manifest
+          path: hata-manifest.json
+
+  publish:
+    needs: [version, manifest]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          merge-multiple: true
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
           prerelease=""
           case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" $prerelease --title "Hata $VERSION" --generate-notes dist/*
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" --repo "$REPO" $prerelease \
+            --title "Hata $VERSION" --generate-notes dist/*

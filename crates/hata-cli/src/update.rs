@@ -21,7 +21,7 @@ pub const USAGE: &str = "
   hata-cli update install <VERSION> [--use] [--repo OWNER/NAME] [--root DIR]
   hata-cli update use <VERSION> [--root DIR]
   hata-cli update token            (reads the token from standard input and keeps it)
-  hata-cli release-manifest <VERSION> <CHANNEL> <ID>:<PLATFORMS,…>:<FILE>:<RUN>… [--notes TEXT]";
+  hata-cli release-manifest <VERSION> <CHANNEL> <ID>:<PLATFORMS,…>:<FILE>:<RUN>… [--notes TEXT] [--published RFC3339]";
 
 /// The value after `flag`, and the arguments without the pair.
 fn take(args: &mut Vec<String>, flag: &str) -> Result<Option<String>> {
@@ -157,11 +157,37 @@ pub fn update(args: &[String]) -> Result<Value> {
     }
 }
 
+/// Install `file` the way every client will, into a throwaway store: the archive must be one
+/// the client unpacks, keep every entry inside its folder, and hold `run`.
+fn check_like_a_client(
+    release: &Version,
+    asset: &str,
+    digest: &str,
+    run: &str,
+    file: &std::path::Path,
+) -> Result<()> {
+    let scratch = std::env::temp_dir().join(format!("hata-release-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let store = Store::open(&scratch)?;
+    let record = hata_update::store::Record {
+        version: release.clone(),
+        asset: asset.to_owned(),
+        sha256: digest.to_owned(),
+        run: run.to_owned(),
+    };
+    let checked = store.install_zip(record, file);
+    let _ = std::fs::remove_dir_all(&scratch);
+    checked.with_context(|| format!("{asset} would not install"))?;
+    Ok(())
+}
+
 /// Build a release manifest from finished files: sizes and digests are computed here, so the
-/// manifest cannot disagree with the files it describes.
+/// manifest cannot disagree with the files it describes, and each file is installed into a
+/// throwaway store first, so a release cannot carry an archive its clients would refuse.
 pub fn release_manifest(args: &[String]) -> Result<Value> {
     let mut args = args.to_vec();
     let notes = take(&mut args, "--notes")?;
+    let published = take(&mut args, "--published")?;
     let [release, channel, parts @ ..] = args.as_slice() else {
         bail!("usage:{USAGE}")
     };
@@ -186,6 +212,7 @@ pub fn release_manifest(args: &[String]) -> Result<Value> {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
+        check_like_a_client(&release, &asset, &digest, run, &path)?;
         components.push(Component {
             id: id.to_string(),
             platforms: platforms.split(',').map(str::to_owned).collect(),
@@ -200,7 +227,7 @@ pub fn release_manifest(args: &[String]) -> Result<Value> {
         format: manifest::FORMAT.to_owned(),
         version: manifest::VERSION,
         channel: channel.to_string(),
-        published: None,
+        published,
         notes,
         components,
         release,

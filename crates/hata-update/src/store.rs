@@ -66,6 +66,8 @@ pub enum StoreError {
     Archive(String),
     /// The program the manifest names is not in the archive.
     RunMissing(String),
+    /// `installed.json` was written by a newer Hata; this one leaves it alone.
+    NewerLedger(u32),
 }
 
 impl fmt::Display for StoreError {
@@ -76,6 +78,10 @@ impl fmt::Display for StoreError {
             StoreError::NotReady(v) => write!(f, "{v} is not installed, or its files are gone"),
             StoreError::Archive(e) => write!(f, "archive: {e}"),
             StoreError::RunMissing(run) => write!(f, "the archive has no {run}"),
+            StoreError::NewerLedger(v) => write!(
+                f,
+                "installed.json is version {v}, written by a newer Hata; install with that one"
+            ),
         }
     }
 }
@@ -86,6 +92,15 @@ impl From<io::Error> for StoreError {
     fn from(e: io::Error) -> Self {
         StoreError::Io(e)
     }
+}
+
+/// One file name with nothing that could make it a path, on any system.
+pub fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', ':', '\0'])
+        && is_inside(Path::new(name))
 }
 
 /// A relative path with no `..`, no root and no prefix: one that stays inside a folder.
@@ -127,13 +142,24 @@ impl Store {
         self.root.join(DOWNLOADS)
     }
 
+    /// The ledger as recorded. An unreadable one claims nothing (the folders are still on disk);
+    /// one written by a newer Hata is read for what this one understands but never rewritten.
     fn ledger(&self) -> Ledger {
         let read = fs::read_to_string(self.root.join(LEDGER)).ok();
         let ledger = read.and_then(|text| serde_json::from_str::<Ledger>(&text).ok());
-        // An unreadable ledger claims nothing; the folders are still on disk.
         ledger
-            .filter(|l| l.format == LEDGER_FORMAT && l.version <= LEDGER_VERSION)
+            .filter(|l| l.format == LEDGER_FORMAT)
             .unwrap_or_default()
+    }
+
+    /// Whether this copy may rewrite the ledger: not when a newer Hata wrote it, whose records
+    /// this one would drop.
+    fn ledger_writable(&self) -> Result<(), StoreError> {
+        let ledger = self.ledger();
+        if ledger.version > LEDGER_VERSION {
+            return Err(StoreError::NewerLedger(ledger.version));
+        }
+        Ok(())
     }
 
     fn write_ledger(&self, installed: Vec<Record>) -> io::Result<()> {
@@ -143,9 +169,7 @@ impl Store {
             installed,
         };
         let text = serde_json::to_string_pretty(&ledger).expect("a ledger serializes");
-        let partial = self.root.join(format!("{LEDGER}.partial"));
-        fs::write(&partial, text)?;
-        fs::rename(partial, self.root.join(LEDGER))
+        write_durably(&self.root, LEDGER, text.as_bytes())
     }
 
     fn health(&self, record: &Record) -> Health {
@@ -186,6 +210,7 @@ impl Store {
         if self.ready(&record.version).is_some() {
             return Err(StoreError::AlreadyInstalled(record.version));
         }
+        self.ledger_writable()?;
         if !is_inside(Path::new(&record.run)) {
             return Err(StoreError::Archive(format!(
                 "program path {:?} leaves the folder",
@@ -241,9 +266,7 @@ impl Store {
         if self.ready(version).is_none() {
             return Err(StoreError::NotReady(version.clone()));
         }
-        let partial = self.root.join(format!("{CURRENT}.partial"));
-        fs::write(&partial, version.to_string())?;
-        fs::rename(partial, self.root.join(CURRENT))?;
+        write_durably(&self.root, CURRENT, version.to_string().as_bytes())?;
         Ok(())
     }
 
@@ -251,6 +274,23 @@ impl Store {
     pub fn run_path(&self, version: &Version) -> Option<PathBuf> {
         self.ready(version).map(|r| self.dir(version).join(r.run))
     }
+}
+
+/// Replace `dir/name` with `bytes` so that after a crash it holds either the old or the new
+/// content: a synced temporary file renamed over it.
+fn write_durably(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+    let partial = dir.join(format!("{name}.partial"));
+    let mut file = fs::File::create(&partial)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&partial, dir.join(name))?;
+    #[cfg(unix)]
+    if let Ok(folder) = fs::File::open(dir) {
+        let _ = folder.sync_all();
+    }
+    Ok(())
 }
 
 fn unpack_zip(archive: &Path, into: &Path) -> Result<(), StoreError> {

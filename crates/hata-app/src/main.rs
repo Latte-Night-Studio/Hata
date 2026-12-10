@@ -66,8 +66,15 @@ fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let version = semver::Version::parse(hata_update::VERSION).expect("Cargo.toml holds semver");
     if let Decision::Forward(program) = launch::decide_for_this_process(&version, &raw) {
-        let args: Vec<String> = raw.into_iter().filter(|a| a != launch::HERE_FLAG).collect();
-        std::process::exit(launch::forward(&program, &args));
+        let args: Vec<String> = raw
+            .iter()
+            .filter(|a| *a != launch::HERE_FLAG)
+            .cloned()
+            .collect();
+        // A current version that cannot start must not leave the editor unopenable.
+        if let Some(code) = launch::forward(&program, &args) {
+            std::process::exit(code);
+        }
     }
     let (path, bench) = match parse_args(std::env::args().skip(1)) {
         Ok(parsed) => parsed,

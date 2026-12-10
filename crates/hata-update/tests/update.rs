@@ -157,6 +157,10 @@ impl Drop for World {
 }
 
 fn world(name: &str, releases: Vec<Planted>) -> World {
+    world_with(name, releases, Some(TOKEN))
+}
+
+fn world_with(name: &str, releases: Vec<Planted>, token: Option<&str>) -> World {
     let (files_listener, files_base) = bound();
     let (api_listener, api_base) = bound();
     let (mut files, mut api, mut listed) = (HashMap::new(), HashMap::new(), Vec::new());
@@ -183,8 +187,13 @@ fn world(name: &str, releases: Vec<Planted>) -> World {
             let blob = format!("/blob/{i}/{kind}");
             let path = format!("/repos/o/r/releases/assets/{i}{kind}");
             api.insert(path.clone(), Reply::Redirect(format!("{files_base}{blob}")));
-            files.insert(blob, Reply::Body(bytes.clone()));
-            assets.push(serde_json::json!({"name": name, "url": format!("{api_base}{path}"), "size": bytes.len()}));
+            files.insert(blob.clone(), Reply::Body(bytes.clone()));
+            assets.push(serde_json::json!({
+                "name": name,
+                "url": format!("{api_base}{path}"),
+                "browser_download_url": format!("{files_base}{blob}"),
+                "size": bytes.len(),
+            }));
         };
         if r.with_manifest {
             file(
@@ -213,7 +222,7 @@ fn world(name: &str, releases: Vec<Planted>) -> World {
     let api_log = serve(api_listener, api);
     let root = std::env::temp_dir().join(format!("hata-update-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let github = GitHub::with_api(&api_base, "o/r", Token::new(TOKEN));
+    let github = GitHub::with_api(&api_base, "o/r", token.and_then(Token::new));
     let updater = Updater::new(github, Store::open(&root).unwrap()).with_keys(vec![KEY.to_owned()]);
     World {
         updater,
@@ -341,6 +350,7 @@ fn the_token_goes_to_the_api_and_never_to_the_file_host_or_a_message() {
     // An error names the address and never the token.
     let missing = hata_update::github::Asset {
         name: "x".into(),
+        browser_download_url: None,
         url: format!("{}/repos/o/r/releases/assets/missing", w.api_base),
         size: 1,
     };
@@ -500,4 +510,92 @@ fn a_copy_hands_the_start_to_the_current_version_and_only_then() {
         Decision::Here
     );
     assert_eq!(decide(None, &old, elsewhere, false, false), Decision::Here);
+}
+
+#[test]
+fn without_a_token_files_come_from_their_public_addresses_and_spare_the_api() {
+    let w = world_with("public", vec![Planted::new("0.1.0-alpha.1")], None);
+    w.updater.install(&v("0.1.0-alpha.1")).unwrap();
+    let api = w.api_log.lock().unwrap().clone();
+    let files = w.files_log.lock().unwrap().clone();
+    assert!(
+        api.iter()
+            .all(|s| s.path.starts_with("/repos/o/r/releases?")),
+        "files went through the API: {api:?}"
+    );
+    let paths: Vec<&str> = files.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        ["/blob/0/m", "/blob/0/a"],
+        "install reads the manifest, then the archive"
+    );
+    assert!(api.iter().chain(&files).all(|s| s.auth.is_none()));
+}
+
+#[test]
+fn a_file_name_that_is_a_path_is_refused() {
+    for name in ["../escape.zip", "sub/dir.zip", "c:evil.zip", "..\\up.zip"] {
+        let mut odd = Planted::new("0.1.0-alpha.1");
+        odd.asset = name.to_owned();
+        let w = world("pathname", vec![odd]);
+        let error = w.updater.install(&v("0.1.0-alpha.1")).unwrap_err();
+        assert!(
+            matches!(error, UpdateError::NotAvailable { .. }),
+            "{name}: {error}"
+        );
+        nothing_installed(&w, "0.1.0-alpha.1");
+    }
+}
+
+#[test]
+fn a_ledger_written_by_a_newer_hata_is_left_alone() {
+    let w = world("newer-ledger", vec![Planted::new("0.1.0-alpha.1")]);
+    let ledger = w.root.join("installed.json");
+    let newer = r#"{"format":"hata.installed","version":2,"installed":[],"profiles":["kept"]}"#;
+    std::fs::write(&ledger, newer).unwrap();
+    let error = w.updater.install(&v("0.1.0-alpha.1")).unwrap_err();
+    assert!(
+        matches!(error, UpdateError::Store(StoreError::NewerLedger(2))),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_to_string(&ledger).unwrap(), newer);
+}
+
+#[test]
+fn a_current_version_that_cannot_start_lets_this_copy_run() {
+    let missing = std::path::Path::new("/nonexistent/hata-test/hata");
+    assert_eq!(hata_update::launch::forward(missing, &[]), None);
+}
+
+#[test]
+fn a_saved_token_is_for_its_owner_only_even_over_a_looser_file() {
+    let dir = std::env::temp_dir().join(format!("hata-token-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(hata_update::token::TOKEN_FILE);
+    std::fs::write(&path, "old-token").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    hata_update::token::save_in(&dir, &Token::new(TOKEN).unwrap()).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), TOKEN);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the token file is {mode:o}");
+    }
+    assert_eq!(hata_update::token::find_in(&dir), Token::new(TOKEN));
+    // As Windows editors save it: UTF-8 with a byte order mark, and UTF-16LE.
+    std::fs::write(&path, format!("\u{feff}{TOKEN}\r\n")).unwrap();
+    assert_eq!(hata_update::token::find_in(&dir), Token::new(TOKEN));
+    let utf16: Vec<u8> = [0xFF, 0xFE]
+        .into_iter()
+        .chain(TOKEN.encode_utf16().flat_map(|u| u.to_le_bytes()))
+        .collect();
+    std::fs::write(&path, utf16).unwrap();
+    assert_eq!(hata_update::token::find_in(&dir), Token::new(TOKEN));
+    let _ = std::fs::remove_dir_all(&dir);
 }

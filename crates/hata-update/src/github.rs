@@ -19,14 +19,21 @@ const PER_PAGE: usize = 100;
 const MAX_PAGES: usize = 50;
 /// The release list of one page is never larger than this.
 const MAX_LIST_BYTES: u64 = 16 << 20;
-const TIMEOUT: Duration = Duration::from_secs(60);
+/// How long each step may wait: resolving, connecting, the answer's headers, and every single
+/// read. A transfer that keeps moving can take as long as it needs; one that stalls fails. (A
+/// limit on the whole call would make a large file on a slow line fail forever.)
+const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A file of a release, as the API lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Asset {
     pub name: String,
-    /// The API address of the file (not the browser one): fetched with the token.
+    /// The API address of the file: fetched with the token.
     pub url: String,
+    /// The public address of the file. Used without a token, so that a public release does not
+    /// spend the API's small hourly allowance on every file.
+    #[serde(default)]
+    pub browser_download_url: Option<String>,
     pub size: u64,
 }
 
@@ -110,7 +117,10 @@ impl GitHub {
             .http_status_as_error(false)
             .redirect_auth_headers(ureq::config::RedirectAuthHeaders::Never)
             .user_agent(format!("hata-updater/{}", crate::VERSION))
-            .timeout_global(Some(TIMEOUT))
+            .timeout_resolve(Some(STEP_TIMEOUT))
+            .timeout_connect(Some(STEP_TIMEOUT))
+            .timeout_recv_response(Some(STEP_TIMEOUT))
+            .timeout_per_read(Some(STEP_TIMEOUT))
             .build();
         GitHub {
             agent: config.into(),
@@ -190,7 +200,13 @@ impl GitHub {
         limit: u64,
         sink: &mut dyn Write,
     ) -> Result<u64, FetchError> {
-        let mut response = self.get(&asset.url, "application/octet-stream")?;
+        // With a token: the API address (a private repository needs it; the token stays on the
+        // API host). Without one: the public address, which costs nothing of the API allowance.
+        let url = match (&self.token, &asset.browser_download_url) {
+            (None, Some(public)) => public.as_str(),
+            _ => asset.url.as_str(),
+        };
+        let mut response = self.get(url, "application/octet-stream")?;
         // One byte over the limit is enough to know the file is too large.
         let mut reader = response.body_mut().with_config().limit(limit + 1).reader();
         let mut buffer = [0u8; 64 * 1024];

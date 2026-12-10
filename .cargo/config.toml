@@ -1,0 +1,5 @@
+# Link the C runtime statically for Windows MSVC builds (the release workflow's), so hata.exe
+# does not need VCRUNTIME140.dll from the Visual C++ Redistributable, which is not part of
+# Windows. The GNU builds made from Linux do not use it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

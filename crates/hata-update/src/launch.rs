@@ -67,17 +67,33 @@ pub fn decide_for_this_process(version: &Version, args: &[String]) -> Decision {
     decide(store.as_ref(), version, &exe, launched, here)
 }
 
-/// Start `program` with `args` as a forwarded copy and wait; its exit code, or 1.
-pub fn forward(program: &Path, args: &[String]) -> i32 {
-    match std::process::Command::new(program)
-        .args(args)
-        .env(LAUNCHED_ENV, "1")
-        .status()
+/// Hand the start to `program` with `args` as a forwarded copy. Returns its exit code, or `None`
+/// when it could not be started at all: then it never ran, and this copy runs instead.
+///
+/// On Unix the program replaces this process (`exec`): it keeps the process id, signals reach
+/// it directly, and the call returns only when starting it failed.
+pub fn forward(program: &Path, args: &[String]) -> Option<i32> {
+    let mut command = std::process::Command::new(program);
+    command.args(args).env(LAUNCHED_ENV, "1");
+    #[cfg(unix)]
     {
-        Ok(status) => status.code().unwrap_or(1),
-        Err(e) => {
-            eprintln!("hata: cannot start {}: {e}", program.display());
-            1
+        use std::os::unix::process::CommandExt;
+        let error = command.exec();
+        eprintln!(
+            "hata: cannot start {}: {error}; running this copy",
+            program.display()
+        );
+        None
+    }
+    #[cfg(not(unix))]
+    match command.status() {
+        Ok(status) => Some(status.code().unwrap_or(1)),
+        Err(error) => {
+            eprintln!(
+                "hata: cannot start {}: {error}; running this copy",
+                program.display()
+            );
+            None
         }
     }
 }

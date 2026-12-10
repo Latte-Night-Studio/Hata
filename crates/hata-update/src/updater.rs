@@ -263,6 +263,13 @@ impl Updater {
         let asset = release
             .asset(&component.asset)
             .ok_or_else(|| not(&format!("the release has no file {}", component.asset)))?;
+        // The asset name becomes a file name here: it must be one plain name.
+        if !crate::store::is_plain_name(&component.asset) {
+            return Err(not(&format!(
+                "file name {:?} is not a plain name",
+                component.asset
+            )));
+        }
         let part = self
             .store
             .downloads()
