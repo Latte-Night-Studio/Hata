@@ -86,6 +86,8 @@ pub enum Ghost {
     Build(Cell),
     /// This module would be removed.
     Erase(Cell),
+    /// This module's house would get new dice (one ghost for each of its modules).
+    Dice(Cell),
 }
 
 /// A colour as written by a designer: sRGB hex and opacity. [`linear`] decodes it for the
@@ -127,6 +129,7 @@ impl Look {
     const GHOST_BUILD_BEAM: [f32; 4] = rgba(0x58e0b0, 0.85);
     const GHOST_BUILD_FILL: [f32; 4] = rgba(0x58e0b0, 0.22);
     const GHOST_ERASE_FILL: [f32; 4] = rgba(0xff5a4f, 0.40);
+    const GHOST_DICE_FILL: [f32; 4] = rgba(0xf2c14e, 0.35);
     /// Thickness of a frame beam, in blocks.
     const BEAM_WIDTH: f32 = 0.22;
     const GHOST_BEAM_WIDTH: f32 = 0.16;
@@ -223,12 +226,15 @@ fn gable(scene: &mut Scene, min: Vec3, size: Vec3, rise: f32, axis: Axis) {
 }
 
 /// The frame as the editor shows it: every module as a box of beams with a light fill, the top
-/// module of each stack with its roof, and the brush's preview.
+/// module of each stack with its roof, and the brush's previews. `rises` holds each house's roof
+/// height (by the index in [`ModuleFrame::house`]): the height its blocks will have
+/// (`hata_gen::RoofProfile::rise`).
 pub fn frame_scene(
     plan: &Plan,
     style: &Style,
     frames: &[ModuleFrame],
-    ghost: Option<Ghost>,
+    rises: &[f32],
+    ghosts: &[Ghost],
 ) -> Scene {
     let mut scene = Scene::default();
     let size = style.module_size();
@@ -256,35 +262,49 @@ pub fn frame_scene(
             linear(fill),
         ));
         if frame.top {
-            gable(&mut scene, min, size, style.roof.rise as f32, frame.ridge);
+            let rise = rises
+                .get(frame.house)
+                .copied()
+                .expect("a rise for every house");
+            gable(&mut scene, min, size, rise, frame.ridge);
         }
     }
-    match ghost {
-        Some(Ghost::Build(cell)) => {
-            let min = style.origin(cell);
-            edges(
-                &mut scene.translucent,
-                min,
-                size,
-                Look::GHOST_BEAM_WIDTH,
-                linear(Look::GHOST_BUILD_BEAM),
-            );
-            scene.translucent.push(Instance::aabb(
-                min + inset,
-                size - 2.0 * inset,
-                linear(Look::GHOST_BUILD_FILL),
-            ));
+    for &ghost in ghosts {
+        match ghost {
+            Ghost::Build(cell) => {
+                let min = style.origin(cell);
+                edges(
+                    &mut scene.translucent,
+                    min,
+                    size,
+                    Look::GHOST_BEAM_WIDTH,
+                    linear(Look::GHOST_BUILD_BEAM),
+                );
+                scene.translucent.push(Instance::aabb(
+                    min + inset,
+                    size - 2.0 * inset,
+                    linear(Look::GHOST_BUILD_FILL),
+                ));
+            }
+            Ghost::Erase(cell) => {
+                let out = Vec3::splat(Look::ERASE_OUTSET);
+                let min = style.origin(cell) - out;
+                scene.translucent.push(Instance::aabb(
+                    min,
+                    size + 2.0 * out,
+                    linear(Look::GHOST_ERASE_FILL),
+                ));
+            }
+            Ghost::Dice(cell) => {
+                let out = Vec3::splat(Look::ERASE_OUTSET);
+                let min = style.origin(cell) - out;
+                scene.translucent.push(Instance::aabb(
+                    min,
+                    size + 2.0 * out,
+                    linear(Look::GHOST_DICE_FILL),
+                ));
+            }
         }
-        Some(Ghost::Erase(cell)) => {
-            let out = Vec3::splat(Look::ERASE_OUTSET);
-            let min = style.origin(cell) - out;
-            scene.translucent.push(Instance::aabb(
-                min,
-                size + 2.0 * out,
-                linear(Look::GHOST_ERASE_FILL),
-            ));
-        }
-        None => {}
     }
     scene
 }
@@ -340,11 +360,16 @@ mod tests {
         .into_iter()
         .collect();
         let frames = hata_gen::measure(&plan);
+        let rises = hata_gen::roof_rises(&plan, style, 0, &Default::default());
         let scene = frame_scene(
             &plan,
             style,
             &frames,
-            Some(Ghost::Build(Cell::new(4, 0, 4))),
+            &rises,
+            &[
+                Ghost::Build(Cell::new(4, 0, 4)),
+                Ghost::Dice(Cell::new(0, 0, 0)),
+            ],
         );
         assert!(
             frames.iter().any(|f| f.ridge == Axis::Z) && frames.iter().any(|f| f.ridge == Axis::X)

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -17,13 +17,24 @@ pub enum Command {
     /// Roll the town's dice again: every house is built anew from seed `to`. `from` must be the
     /// town's seed, so the command can be taken back exactly.
     Reseed { from: u64, to: u64 },
+    /// Roll one house's dice again: the reroll count kept on module `cell` goes from `from`
+    /// (what it is now) to `to`. The house holding that module is built from new dice; every
+    /// other house keeps its own.
+    Reroll { cell: Cell, from: u32, to: u32 },
 }
 
-/// What commands change: the modules and the seed the houses are built from (0 at first).
+/// How many times a house was rerolled, counted on the module each reroll named. A house's dice
+/// take the counts of all its modules. A count stays when its module is erased, so erasing and
+/// undoing gives the same house back.
+pub type Rerolls = BTreeMap<Cell, u32>;
+
+/// What commands change: the modules, the seed the houses are built from (0 at first) and the
+/// houses rerolled since.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Town {
     pub(crate) plan: Plan,
     pub(crate) seed: u64,
+    pub(crate) rerolls: Rerolls,
 }
 
 impl Town {
@@ -33,6 +44,15 @@ impl Town {
 
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+
+    pub fn rerolls(&self) -> &Rerolls {
+        &self.rerolls
+    }
+
+    /// The reroll count kept on one module (0 when never rerolled there).
+    pub fn rerolled(&self, cell: Cell) -> u32 {
+        self.rerolls.get(&cell).copied().unwrap_or(0)
     }
 }
 
@@ -51,6 +71,12 @@ pub enum CommandError {
     Level(Cell),
     /// A reseed from a seed the town does not have, or to the same seed.
     Seed { expected: u64, found: u64 },
+    /// A reroll from a count the module does not have, or to the same count.
+    Reroll {
+        cell: Cell,
+        expected: u32,
+        found: u32,
+    },
 }
 
 impl fmt::Display for CommandError {
@@ -64,6 +90,14 @@ impl fmt::Display for CommandError {
             CommandError::Seed { expected, found } => {
                 write!(f, "reseed from {expected}, but the town's seed is {found}")
             }
+            CommandError::Reroll {
+                cell,
+                expected,
+                found,
+            } => write!(
+                f,
+                "reroll {cell:?} from {expected}, but its count is {found}"
+            ),
         }
     }
 }
@@ -75,6 +109,7 @@ impl Command {
         match self {
             Command::Build { cells } | Command::Erase { cells } => cells,
             Command::Reseed { .. } => &[],
+            Command::Reroll { cell, .. } => std::slice::from_ref(cell),
         }
     }
 
@@ -91,6 +126,11 @@ impl Command {
                 from: *to,
                 to: *from,
             },
+            Command::Reroll { cell, from, to } => Command::Reroll {
+                cell: *cell,
+                from: *to,
+                to: *from,
+            },
         }
     }
 
@@ -101,6 +141,20 @@ impl Command {
                 return Err(CommandError::Seed {
                     expected: from,
                     found: town.seed,
+                });
+            }
+            return Ok(());
+        }
+        if let Command::Reroll { cell, from, to } = *self {
+            if !town.plan.contains(cell) {
+                return Err(CommandError::Missing(cell));
+            }
+            let found = town.rerolled(cell);
+            if from != found || from == to {
+                return Err(CommandError::Reroll {
+                    cell,
+                    expected: from,
+                    found,
                 });
             }
             return Ok(());
@@ -129,7 +183,7 @@ impl Command {
                         return Err(CommandError::Missing(cell));
                     }
                 }
-                Command::Reseed { .. } => unreachable!("answered above"),
+                Command::Reseed { .. } | Command::Reroll { .. } => unreachable!("answered above"),
             }
         }
         Ok(())
@@ -147,6 +201,13 @@ impl Command {
                 plan.remove(c);
             }),
             Command::Reseed { to, .. } => town.seed = *to,
+            Command::Reroll { cell, to, .. } => {
+                if *to == 0 {
+                    town.rerolls.remove(cell);
+                } else {
+                    town.rerolls.insert(*cell, *to);
+                }
+            }
         }
         Ok(())
     }

@@ -14,6 +14,14 @@ impl Dice {
         Dice { state }
     }
 
+    /// The dice after `times` rerolls: the same dice for 0, others for every other count.
+    pub fn rerolled(mut self, times: u64) -> Self {
+        if times != 0 {
+            self.state = mix(self.state ^ mix(times));
+        }
+        self
+    }
+
     pub fn next_u64(&mut self) -> u64 {
         self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
         mix(self.state)

@@ -1,4 +1,4 @@
-use crate::command::Town;
+use crate::command::{Rerolls, Town};
 use crate::{Command, CommandError, Plan, Project, ProjectError, Style, style};
 
 /// A plan with its history. Every change goes through [`Document::execute`], so undo, redo,
@@ -32,6 +32,16 @@ impl Document {
     /// The seed the houses are built from: 0, then whatever the last reseed set.
     pub fn seed(&self) -> u64 {
         self.town.seed
+    }
+
+    /// How many times each house was rerolled, by the modules the rerolls named.
+    pub fn rerolls(&self) -> &Rerolls {
+        &self.town.rerolls
+    }
+
+    /// The town: plan, seed and rerolls, as the commands so far left them.
+    pub fn town(&self) -> &Town {
+        &self.town
     }
 
     /// The commands that made the plan, oldest first.

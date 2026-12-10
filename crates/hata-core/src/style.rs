@@ -8,12 +8,11 @@ pub enum RoofKind {
     Gable,
 }
 
-/// The roof of the topmost module of a stack: it makes that module's height adaptive.
+/// The roof of the topmost module of a stack: it makes that module's height adaptive. How high
+/// it rises is each house's own (its roof profile, rolled by the generator).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Roof {
     pub kind: RoofKind,
-    /// Blocks from the top of the module's walls to the ridge.
-    pub rise: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +36,6 @@ pub const MEDIEVAL: Style = Style {
     max_level: 11,
     roof: Roof {
         kind: RoofKind::Gable,
-        rise: 4,
     },
 };
 

@@ -1,6 +1,7 @@
 //! A town's blocks as a scene, in a fallback palette of colours: what the view shows before
-//! (or without) Minecraft's own textures (`ROADMAP.md`, M4). Stairs are drawn as their two
-//! parts, glass panes and doors as thin plates, everything else as a full block.
+//! (or without) Minecraft's own textures (`ROADMAP.md`, M4). Stairs are drawn as their parts
+//! (with inner and outer corners), slabs as half blocks, glass panes and doors as thin plates,
+//! everything else as a full block.
 
 use glam::Vec3;
 use hata_gen::Volume;
@@ -8,9 +9,13 @@ use hata_gen::Volume;
 use crate::scene::{Instance, Scene, linear, rgba};
 
 /// The colour of a block by its id (without the namespace), and whether light shows through.
-/// Stairs take the colour of the block they are made of (`stone_brick_stairs` → `stone_bricks`).
+/// Stairs and slabs take the colour of the block they are made of (`stone_brick_stairs` →
+/// `stone_bricks`, `spruce_slab` → `spruce_planks`).
 fn colour(name: &str) -> (u32, f32) {
-    if let Some(base) = name.strip_suffix("_stairs") {
+    if let Some(base) = name
+        .strip_suffix("_stairs")
+        .or_else(|| name.strip_suffix("_slab"))
+    {
         for material in [
             base.to_owned(),
             format!("{base}s"),
@@ -73,6 +78,44 @@ fn property<'a>(state: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
 }
 
+/// The half of a block's footprint toward a direction, as (min, max) in (x, z).
+fn half_toward(direction: &str) -> ([f32; 2], [f32; 2]) {
+    match direction {
+        "north" => ([0.0, 0.0], [1.0, 0.5]),
+        "south" => ([0.0, 0.5], [1.0, 1.0]),
+        "west" => ([0.0, 0.0], [0.5, 1.0]),
+        _ => ([0.5, 0.0], [1.0, 1.0]),
+    }
+}
+
+fn overlap(a: ([f32; 2], [f32; 2]), b: ([f32; 2], [f32; 2])) -> ([f32; 2], [f32; 2]) {
+    (
+        [a.0[0].max(b.0[0]), a.0[1].max(b.0[1])],
+        [a.1[0].min(b.1[0]), a.1[1].min(b.1[1])],
+    )
+}
+
+/// The footprint of a stair's raised step, as Minecraft's stair models have it: the half
+/// toward `facing`; an outer corner keeps only its quarter on the turned side, an inner
+/// corner adds the quarter on that side behind it. Left is counter-clockwise from `facing`.
+fn stair_step(state: &str) -> Vec<([f32; 2], [f32; 2])> {
+    let facing = property(state, "facing").unwrap_or("north");
+    let (left, right, back) = match facing {
+        "north" => ("west", "east", "south"),
+        "south" => ("east", "west", "north"),
+        "west" => ("south", "north", "east"),
+        _ => ("north", "south", "west"),
+    };
+    let front = half_toward(facing);
+    match property(state, "shape") {
+        Some("outer_left") => vec![overlap(front, half_toward(left))],
+        Some("outer_right") => vec![overlap(front, half_toward(right))],
+        Some("inner_left") => vec![front, overlap(half_toward(back), half_toward(left))],
+        Some("inner_right") => vec![front, overlap(half_toward(back), half_toward(right))],
+        _ => vec![front],
+    }
+}
+
 /// The parts of one block at `p`.
 fn parts(p: Vec3, state: &str, out: &mut Scene) {
     let name = state
@@ -90,15 +133,40 @@ fn parts(p: Vec3, state: &str, out: &mut Scene) {
         }
     };
     if name.ends_with("_stairs") {
-        // The bottom half whole, the top half on the side the stairs face.
-        push(out, Instance::aabb(p, Vec3::new(1.0, 0.5, 1.0), colour));
-        let (min, size) = match property(state, "facing") {
-            Some("north") => (Vec3::new(0.0, 0.5, 0.0), Vec3::new(1.0, 0.5, 0.5)),
-            Some("south") => (Vec3::new(0.0, 0.5, 0.5), Vec3::new(1.0, 0.5, 0.5)),
-            Some("west") => (Vec3::new(0.0, 0.5, 0.0), Vec3::new(0.5, 0.5, 1.0)),
-            _ => (Vec3::new(0.5, 0.5, 0.0), Vec3::new(0.5, 0.5, 1.0)),
+        let top = property(state, "half") == Some("top");
+        let (slab_y, step_y) = if top { (0.5, 0.0) } else { (0.0, 0.5) };
+        push(
+            out,
+            Instance::aabb(
+                p + Vec3::new(0.0, slab_y, 0.0),
+                Vec3::new(1.0, 0.5, 1.0),
+                colour,
+            ),
+        );
+        for (min, max) in stair_step(state) {
+            push(
+                out,
+                Instance::aabb(
+                    p + Vec3::new(min[0], step_y, min[1]),
+                    Vec3::new(max[0] - min[0], 0.5, max[1] - min[1]),
+                    colour,
+                ),
+            );
+        }
+    } else if name.ends_with("_slab") {
+        let (y, height) = match property(state, "type") {
+            Some("top") => (0.5, 0.5),
+            Some("double") => (0.0, 1.0),
+            _ => (0.0, 0.5),
         };
-        push(out, Instance::aabb(p + min, size, colour));
+        push(
+            out,
+            Instance::aabb(
+                p + Vec3::new(0.0, y, 0.0),
+                Vec3::new(1.0, height, 1.0),
+                colour,
+            ),
+        );
     } else if name == "glass_pane" || name.ends_with("_door") {
         // A plate across the wall: along X when it joins east and west, else along Z.
         let along_x = property(state, "east") == Some("true")
@@ -122,6 +190,7 @@ pub fn block_scene(volume: &Volume) -> Scene {
         volume.get(at).is_some_and(|s| {
             let n = s.split('[').next().unwrap_or(s);
             !(n.ends_with("_stairs")
+                || (n.ends_with("_slab") && !s.contains("type=double"))
                 || n.ends_with("glass_pane")
                 || n.ends_with("_door")
                 || n.contains("leaves")
@@ -179,5 +248,45 @@ mod tests {
         assert_eq!(scene.opaque.len(), 2);
         assert_eq!(scene.opaque[1].origin, Vec3::new(0.0, 0.5, 0.0));
         assert_eq!(scene.opaque[1].az, Vec3::new(0.0, 0.0, 0.5));
+    }
+
+    /// The raised quarters of a stair, as the (x, z) centres of the quarters it covers.
+    fn quarters(state: &str) -> Vec<[f32; 2]> {
+        let mut out = Vec::new();
+        for (min, max) in stair_step(state) {
+            for cx in [0.25, 0.75] {
+                for cz in [0.25, 0.75] {
+                    if (min[0]..max[0]).contains(&cx) && (min[1]..max[1]).contains(&cz) {
+                        out.push([cx, cz]);
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        out
+    }
+
+    #[test]
+    fn stair_corners_raise_the_quarters_minecraft_models_raise() {
+        // From Minecraft's own models: `inner_stairs` and `outer_stairs` unrotated are
+        // facing=east, shape=*_right: the inner one raises the east half and the south-west
+        // quarter, the outer one the south-east quarter.
+        assert_eq!(
+            quarters("x_stairs[facing=east,shape=inner_right]"),
+            vec![[0.25, 0.75], [0.75, 0.25], [0.75, 0.75]]
+        );
+        assert_eq!(
+            quarters("x_stairs[facing=east,shape=outer_right]"),
+            vec![[0.75, 0.75]]
+        );
+        // Left turns the other way: facing north, outer_left keeps the north-west quarter.
+        assert_eq!(
+            quarters("x_stairs[facing=north,shape=outer_left]"),
+            vec![[0.25, 0.25]]
+        );
+        assert_eq!(
+            quarters("x_stairs[facing=north,shape=straight]"),
+            vec![[0.25, 0.25], [0.75, 0.25]]
+        );
     }
 }

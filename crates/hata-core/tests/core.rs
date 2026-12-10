@@ -299,3 +299,43 @@ fn a_reseed_is_a_command_undone_and_replayed_like_any_other() {
     let again = Document::from_project(&Project::from_json(&text).unwrap()).unwrap();
     assert_eq!((again.seed(), again.plan()), (5, doc.plan()));
 }
+
+#[test]
+fn a_reroll_counts_on_one_module_and_undo_takes_it_back() {
+    let mut doc = Document::new(&MEDIEVAL);
+    doc.execute(build(&[c(0, 0, 0), c(1, 0, 0)])).unwrap();
+    let before = doc.town().clone();
+    let reroll = Command::Reroll {
+        cell: c(1, 0, 0),
+        from: 0,
+        to: 1,
+    };
+    doc.execute(reroll.clone()).unwrap();
+    assert_eq!(doc.town().rerolled(c(1, 0, 0)), 1);
+    assert_eq!(doc.town().rerolled(c(0, 0, 0)), 0);
+    // From a count the module does not have, or onto no module: refused, nothing changes.
+    let stale = doc.execute(reroll.clone());
+    assert_eq!(
+        stale,
+        Err(CommandError::Reroll {
+            cell: c(1, 0, 0),
+            expected: 0,
+            found: 1
+        })
+    );
+    let nowhere = Command::Reroll {
+        cell: c(5, 0, 5),
+        from: 0,
+        to: 1,
+    };
+    assert_eq!(doc.execute(nowhere), Err(CommandError::Missing(c(5, 0, 5))));
+    assert!(doc.undo());
+    assert_eq!(doc.town(), &before, "undo leaves no count behind");
+    assert!(doc.redo());
+    assert_eq!(doc.town().rerolled(c(1, 0, 0)), 1);
+    // The journal keeps it: saved and replayed, the same town.
+    let json = doc.to_project().to_json();
+    let replayed = Document::from_project(&Project::from_json(&json).unwrap()).unwrap();
+    assert_eq!(replayed.town(), doc.town());
+    assert!(json.contains("\"reroll\""), "{json}");
+}

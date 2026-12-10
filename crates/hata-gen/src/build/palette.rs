@@ -3,6 +3,7 @@
 use hata_core::Style;
 
 use super::Dice;
+use super::roof::RoofProfile;
 
 /// A house's materials. Names are Minecraft block ids without the namespace; `wood` is the
 /// species every wooden part shares (`{wood}_log`, `{wood}_planks`, `{wood}_door`, …).
@@ -22,8 +23,8 @@ pub struct Palette {
     pub shutters: bool,
     /// A shelf with a potted flower under every window.
     pub flower_boxes: bool,
-    /// Eaves that kick out one block further and lower (R-ROOF-FLARE).
-    pub flared_eaves: bool,
+    /// How steeply the roof climbs (R-ROOF-PROFILE).
+    pub roof: RoofProfile,
 }
 
 const MEDIEVAL_FOUNDATIONS: &[(&str, u32)] = &[
@@ -44,6 +45,12 @@ const MEDIEVAL_ROOFS: &[((&str, &str), u32)] = &[
     (("dark_oak_stairs", "dark_oak_planks"), 2),
     (("brick_stairs", "bricks"), 1),
 ];
+const MEDIEVAL_ROOF_PROFILES: &[(RoofProfile, u32)] = &[
+    (RoofProfile::Standard, 3),
+    (RoofProfile::Overhang, 3),
+    (RoofProfile::Steep, 2),
+    (RoofProfile::Shallow, 2),
+];
 
 /// Roll a house's palette for `style`.
 pub fn palette(style: &Style, dice: &mut Dice) -> Palette {
@@ -59,6 +66,6 @@ pub fn palette(style: &Style, dice: &mut Dice) -> Palette {
         wide_windows: dice.chance(0.5),
         shutters: dice.chance(0.5),
         flower_boxes: dice.chance(0.4),
-        flared_eaves: dice.chance(0.5),
+        roof: dice.pick(MEDIEVAL_ROOF_PROFILES),
     }
 }

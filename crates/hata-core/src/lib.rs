@@ -14,7 +14,7 @@ mod stroke;
 pub mod style;
 
 pub use cell::{Cell, Face};
-pub use command::{Command, CommandError, Town};
+pub use command::{Command, CommandError, Rerolls, Town};
 pub use document::Document;
 pub use pick::{Hit, Ray, pick, pick_at_level, plane_cell};
 pub use plan::Plan;

@@ -37,7 +37,7 @@ pub fn generate(path: &str, out: &str, args: &[String]) -> Result<Value> {
         "v2" => Format::V2,
         other => bail!("--format: {other:?} is not v2 or v3"),
     };
-    let volume = hata_gen::build(doc.plan(), doc.style(), seed);
+    let volume = hata_gen::build_town(doc.plan(), doc.style(), seed, doc.rerolls());
     let schematic = Schematic::from_volume(&volume, data_version)?;
     let bytes = schematic.write(format);
     std::fs::write(out, &bytes).with_context(|| format!("writing {out}"))?;
@@ -62,10 +62,12 @@ pub fn generate(path: &str, out: &str, args: &[String]) -> Result<Value> {
 /// Plans that between them use every part the builder makes: a lone module, a row, an L, a
 /// stack, an overhang and houses close to each other.
 fn sweep_plans() -> Vec<Plan> {
-    let shapes: [&[(i32, i32, i32)]; 6] = [
+    let shapes: [&[(i32, i32, i32)]; 8] = [
         &[(0, 0, 0)],
         &[(0, 0, 0), (1, 0, 0), (2, 0, 0)],
         &[(0, 0, 0), (1, 0, 0), (0, 0, 1)],
+        &[(0, 0, 0), (1, 0, 0), (2, 0, 0), (1, 0, 1), (1, 0, 2)],
+        &[(1, 0, 0), (0, 0, 1), (1, 0, 1), (2, 0, 1), (1, 0, 2)],
         &[(0, 0, 0), (0, 1, 0), (1, 0, 0), (0, 2, 0)],
         &[(0, 0, 0), (0, 1, 0), (1, 1, 0)],
         &[(0, 0, 0), (2, 0, 0), (0, 0, 2), (2, 0, 2)],

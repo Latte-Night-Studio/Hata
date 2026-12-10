@@ -86,7 +86,7 @@ fn render(path: &str, out: &str, args: &[String]) -> Result<serde_json::Value> {
     camera.frame(doc.plan(), doc.style());
     let scene = if args.iter().any(|a| a == "--house") {
         let seed = option::<u64>(args, "--seed")?.unwrap_or(doc.seed());
-        let volume = hata_gen::build(doc.plan(), doc.style(), seed);
+        let volume = hata_gen::build_town(doc.plan(), doc.style(), seed, doc.rerolls());
         if let Some((lo, hi)) = volume.bounds() {
             let v = |p: [i32; 3]| glam::Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);
             camera.frame_box(v(lo), v(hi) + glam::Vec3::ONE);
@@ -94,7 +94,8 @@ fn render(path: &str, out: &str, args: &[String]) -> Result<serde_json::Value> {
         block_scene(&volume)
     } else {
         let frames = hata_gen::measure(doc.plan());
-        frame_scene(doc.plan(), doc.style(), &frames, None)
+        let rises = hata_gen::roof_rises(doc.plan(), doc.style(), doc.seed(), doc.rerolls());
+        frame_scene(doc.plan(), doc.style(), &frames, &rises, &[])
     };
     let mut renderer = Renderer::new()?;
     let started = Instant::now();

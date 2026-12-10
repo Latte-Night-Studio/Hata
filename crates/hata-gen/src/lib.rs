@@ -6,7 +6,7 @@
 pub mod build;
 mod houses;
 
-pub use build::{Volume, build};
+pub use build::{Palette, RoofProfile, Volume, build, build_town, looks, roof_rises};
 pub use houses::{House, SIDES, house_of, houses};
 
 use hata_core::{Cell, Plan};

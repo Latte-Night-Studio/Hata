@@ -4,6 +4,7 @@
 
 use hata_core::{Cell, Face};
 
+use super::roof::RoofProfile;
 use super::{Context, Dice, Palette, Volume, state};
 use crate::{Axis, House, ModuleFrame};
 
@@ -15,15 +16,15 @@ pub struct Job<'a> {
 }
 
 impl Job<'_> {
-    fn w(&self) -> i32 {
+    pub(super) fn w(&self) -> i32 {
         self.cx.style.module_width as i32
     }
 
-    fn h(&self) -> i32 {
+    pub(super) fn h(&self) -> i32 {
         self.cx.style.module_height as i32
     }
 
-    fn origin(&self, cell: Cell) -> [i32; 3] {
+    pub(super) fn origin(&self, cell: Cell) -> [i32; 3] {
         [cell.x * self.w(), cell.y * self.h(), cell.z * self.w()]
     }
 
@@ -31,7 +32,7 @@ impl Job<'_> {
         !self.cx.plan.contains(cell.beside(side))
     }
 
-    fn frame(&self, cell: Cell) -> Option<&ModuleFrame> {
+    pub(super) fn frame(&self, cell: Cell) -> Option<&ModuleFrame> {
         self.cx.frames.iter().find(|f| f.cell == cell)
     }
 
@@ -43,15 +44,19 @@ impl Job<'_> {
         state(&format!("{}_planks", self.palette.wood), &[])
     }
 
-    /// Whether the block position lies inside any module of the plan.
-    fn inside_any_module(&self, at: [i32; 3]) -> bool {
+    /// The module cell a block position lies in.
+    pub(super) fn cell_of(&self, at: [i32; 3]) -> Cell {
         let (w, h) = (self.w(), self.h());
-        let cell = Cell::new(
+        Cell::new(
             at[0].div_euclid(w),
             at[1].div_euclid(h),
             at[2].div_euclid(w),
-        );
-        self.cx.plan.contains(cell)
+        )
+    }
+
+    /// Whether the block position lies inside any module of the plan.
+    fn inside_any_module(&self, at: [i32; 3]) -> bool {
+        self.cx.plan.contains(self.cell_of(at))
     }
 }
 
@@ -111,12 +116,14 @@ fn column(job: &Job, cell: Cell, rx: i32, rz: i32) -> Column {
     }
 }
 
-/// Floors, the foundation ring, posts, beams and wall infill of every module.
+/// Floors, the foundation ring, posts, beams and wall infill of every module, and the attic
+/// floor of every top module.
 pub fn shell(job: &Job, volume: &mut Volume) {
     let (w, h) = (job.w(), job.h());
     for &cell in &job.house.modules {
         let o = job.origin(cell);
         let ground = cell.y == 0;
+        let top = job.house.tops.contains(&cell);
         for rx in 0..w {
             for rz in 0..w {
                 let kind = column(job, cell, rx, rz);
@@ -124,6 +131,8 @@ pub fn shell(job: &Job, volume: &mut Volume) {
                     let at = [o[0] + rx, o[1] + dy, o[2] + rz];
                     let block = match (&kind, dy) {
                         (Column::Inside, 0) => job.planks(),
+                        // R-ATTIC: under the roof, the beams' level is the attic's floor.
+                        (Column::Inside, d) if top && d == h - 1 => job.planks(),
                         (Column::Inside, _) => continue,
                         (_, 0) if ground => state(job.palette.foundation, &[]),
                         (Column::Post, _) => job.log("y"),
@@ -131,141 +140,6 @@ pub fn shell(job: &Job, volume: &mut Volume) {
                         (Column::Wall(_), _) => state(job.palette.wall, &[]),
                     };
                     volume.set(at, block);
-                }
-            }
-        }
-    }
-}
-
-/// How a roof ends at one side along its ridge (R-ROOF-END).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RoofEnd {
-    /// No module there: the roof overhangs, the gable is walled with a window.
-    Open,
-    /// A top module with a ridge the same way at the same level: the roof runs on.
-    Continues,
-    /// Another module: no overhang; the gable is walled so the attic does not open onto it.
-    Blocked,
-}
-
-/// The ridge of a top module and how its roof ends on each side along the ridge.
-struct RoofPlan {
-    axis: Axis,
-    low: RoofEnd,
-    high: RoofEnd,
-}
-
-fn roof_plan(job: &Job, frame: &ModuleFrame) -> RoofPlan {
-    let (low, high) = match frame.ridge {
-        Axis::X => (Face::NegX, Face::PosX),
-        Axis::Z => (Face::NegZ, Face::PosZ),
-    };
-    let end = |side: Face| {
-        let next = frame.cell.beside(side);
-        if !job.cx.plan.contains(next) {
-            return RoofEnd::Open;
-        }
-        match job.frame(next) {
-            Some(n) if n.top && n.ridge == frame.ridge => RoofEnd::Continues,
-            _ => RoofEnd::Blocked,
-        }
-    };
-    RoofPlan {
-        axis: frame.ridge,
-        low: end(low),
-        high: end(high),
-    }
-}
-
-/// A position from (along the ridge, across it, height) inside a module.
-fn place(o: [i32; 3], axis: Axis, along: i32, across: i32, y: i32) -> [i32; 3] {
-    match axis {
-        Axis::X => [o[0] + along, y, o[2] + across],
-        Axis::Z => [o[0] + across, y, o[2] + along],
-    }
-}
-
-/// The height of the roof's surface over `across` (0..w), counted from the module's floor.
-pub(crate) fn roof_surface(w: i32, h: i32, across: i32) -> i32 {
-    h - 1 + (across + 1).min(w - across)
-}
-
-/// A gable roof over every top module: stairs climbing from an eave one block outside the walls
-/// to a ridge of full blocks; open ends overhang and their gables are walled up.
-pub fn roof(job: &Job, volume: &mut Volume) {
-    let (w, h) = (job.w(), job.h());
-    let half = w / 2;
-    for &cell in &job.house.tops {
-        let Some(frame) = job.frame(cell) else {
-            continue;
-        };
-        let plan = roof_plan(job, frame);
-        let o = job.origin(cell);
-        let first = if plan.low == RoofEnd::Open { -1 } else { 0 };
-        let last = if plan.high == RoofEnd::Open { w } else { w - 1 };
-        let (low_face, high_face) = match plan.axis {
-            Axis::X => ("south", "north"),
-            Axis::Z => ("east", "west"),
-        };
-        // R-ROOF-EAVE: the eave overhangs a side only where nothing stands beside the module;
-        // against a neighbour a gutter (a full roof block at beam height) closes the valley.
-        let (low_side, high_side) = match plan.axis {
-            Axis::X => (Face::NegZ, Face::PosZ),
-            Axis::Z => (Face::NegX, Face::PosX),
-        };
-        let open_side = |side: Face| !job.cx.plan.contains(cell.beside(side));
-        let eaves = [(open_side(low_side), 0), (open_side(high_side), w - 1)];
-        for t in first..=last {
-            for (open, edge) in eaves {
-                if !open {
-                    let gutter = place(o, plan.axis, t, edge, o[1] + h - 1);
-                    volume.set(gutter, state(job.palette.roof_block, &[]));
-                }
-            }
-            for k in 0..=half {
-                let y = o[1] + h - 1 + k;
-                for (across, face) in [(k - 1, low_face), (w - k, high_face)] {
-                    let eave = k == 0;
-                    let side_open = if across < 0 { eaves[0].0 } else { eaves[1].0 };
-                    if eave && !side_open {
-                        continue;
-                    }
-                    let stairs = state(
-                        job.palette.roof_stairs,
-                        &[
-                            ("facing", face),
-                            ("half", "bottom"),
-                            ("shape", "straight"),
-                            ("waterlogged", "false"),
-                        ],
-                    );
-                    volume.set(place(o, plan.axis, t, across, y), stairs.clone());
-                    // R-ROOF-FLARE: the eave kicks out one block further and one lower.
-                    if eave && job.palette.flared_eaves {
-                        let out = if across < 0 { across - 1 } else { across + 1 };
-                        let kick = place(o, plan.axis, t, out, y - 1);
-                        if volume.get(kick).is_none() && !job.inside_any_module(kick) {
-                            volume.set(kick, stairs);
-                        }
-                    }
-                }
-            }
-            volume.set(
-                place(o, plan.axis, t, half, o[1] + roof_surface(w, h, half)),
-                state(job.palette.roof_block, &[]),
-            );
-        }
-        // Gables at open and blocked ends: wall up to just under the slopes.
-        for (end, t) in [(plan.low, 0), (plan.high, w - 1)] {
-            if end == RoofEnd::Continues {
-                continue;
-            }
-            for across in 0..w {
-                for y in o[1] + h..o[1] + roof_surface(w, h, across) {
-                    volume.set(
-                        place(o, plan.axis, t, across, y),
-                        state(job.palette.wall, &[]),
-                    );
                 }
             }
         }
@@ -325,7 +199,7 @@ fn outside(at: [i32; 3], side: Face) -> [i32; 3] {
 }
 
 /// A glass pane in a wall on `side`, joined to its neighbours along the wall.
-fn pane(side: Face) -> String {
+pub(super) fn pane(side: Face) -> String {
     let (along_x, along_z) = match side {
         Face::NegZ | Face::PosZ => ("true", "false"),
         _ => ("false", "true"),
@@ -342,8 +216,8 @@ fn pane(side: Face) -> String {
     )
 }
 
-/// One door per house that touches the ground, windows in every other wall, and a window in
-/// each walled gable. Returns where the door went.
+/// One door per house that touches the ground and windows in every other wall (the gables'
+/// windows are the roof's). Returns where the door went.
 pub fn openings(job: &Job, dice: &mut Dice, volume: &mut Volume) -> Option<(Cell, Face)> {
     let mid = job.w() / 2;
     let door = door_side(job, dice);
@@ -395,26 +269,6 @@ pub fn openings(job: &Job, dice: &mut Dice, volume: &mut Volume) -> Option<(Cell
             }
         }
         decorate_windows(job, cell, side, columns, volume);
-    }
-    let (w, h) = (job.w(), job.h());
-    for &cell in &job.house.tops {
-        let Some(frame) = job.frame(cell) else {
-            continue;
-        };
-        let plan = roof_plan(job, frame);
-        let o = job.origin(cell);
-        let side_of = |end_high: bool| match (plan.axis, end_high) {
-            (Axis::X, false) => Face::NegX,
-            (Axis::X, true) => Face::PosX,
-            (Axis::Z, false) => Face::NegZ,
-            (Axis::Z, true) => Face::PosZ,
-        };
-        for (end, t, high) in [(plan.low, 0, false), (plan.high, w - 1, true)] {
-            if end == RoofEnd::Open {
-                let face = side_of(high);
-                volume.set(place(o, plan.axis, t, mid, o[1] + h + 1), pane(face));
-            }
-        }
     }
     door
 }
@@ -508,7 +362,9 @@ pub fn chimney(job: &Job, dice: &mut Dice, volume: &mut Volume) {
     let cell = job.house.tops[dice.pick(&weighted)];
     let o = job.origin(cell);
     let (w, h) = (job.w(), job.h());
-    let top = o[1] + roof_surface(w, h, w / 2) + 2;
+    let ridge = job.palette.roof.column(w, h, RoofProfile::ridge_step(w));
+    let &(ridge_top, _) = ridge.last().expect("every profile has a ridge");
+    let top = o[1] + ridge_top + 2;
     for y in o[1] + 1..=top {
         volume.set([o[0] + 1, y, o[2] + 1], state(job.palette.foundation, &[]));
     }
@@ -548,20 +404,5 @@ pub fn extras(job: &Job, door: Option<(Cell, Face)>, dice: &mut Dice, volume: &m
             ];
             volume.set(at, state("oak_leaves", &leaves));
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn r_roof_profile_the_frame_shows_the_same_roof_height_as_the_blocks() {
-        // One fact in two places: the style's rise (drawn by the frame view) and the roof's
-        // geometry here. The ridge block's top stands `rise` above the module.
-        let style = &hata_core::style::MEDIEVAL;
-        let (w, h) = (style.module_width as i32, style.module_height as i32);
-        let ridge_top = roof_surface(w, h, w / 2) + 1;
-        assert_eq!(ridge_top - h, style.roof.rise as i32);
     }
 }

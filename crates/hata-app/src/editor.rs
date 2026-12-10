@@ -14,14 +14,15 @@ use gpui::{
     ScrollEvent, SharedString, Stateful, Window, actions, canvas, div, prelude::*, px, rgb,
 };
 use hata_core::{
-    Document, Hit, Plan, Project, Ray, Stroke, Tool, pick, pick_at_level, plane_cell, style,
+    Cell, Document, Hit, Plan, Project, Ray, Stroke, Tool, pick, pick_at_level, plane_cell, style,
 };
 use hata_render::{Camera, Ghost, Renderer, block_field, block_scene, frame_scene};
 
 actions!(
     hata,
     [
-        ToolBuild, ToolErase, Undo, Redo, Save, FrameAll, Cancel, ToggleView, Reroll, Export
+        ToolBuild, ToolErase, ToolDice, Undo, Redo, Save, FrameAll, Cancel, ToggleView, Reroll,
+        Export
     ]
 );
 
@@ -36,6 +37,8 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("1", ToolBuild, context),
         KeyBinding::new("e", ToolErase, context),
         KeyBinding::new("2", ToolErase, context),
+        KeyBinding::new("d", ToolDice, context),
+        KeyBinding::new("3", ToolDice, context),
         KeyBinding::new("ctrl-z", Undo, context),
         KeyBinding::new("ctrl-shift-z", Redo, context),
         KeyBinding::new("ctrl-y", Redo, context),
@@ -68,6 +71,7 @@ impl Theme {
     const BUTTON_HOVER: u32 = 0x353d47;
     const BUILD: u32 = 0x58e0b0;
     const ERASE: u32 = 0xff6a5f;
+    const DICE: u32 = 0xf2c14e;
     const ON_ACCENT: u32 = 0x10241d;
     const WARN: u32 = 0xffc46b;
 }
@@ -148,16 +152,24 @@ struct FrameKey {
     height: u32,
 }
 
+/// What a left click in the view does: paint modules with a tool, or roll one house's dice
+/// again (R-REROLL).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Brush {
+    Paint(Tool),
+    Dice,
+}
+
 pub struct Editor {
     focus: FocusHandle,
     doc: Document,
     path: PathBuf,
     /// Why the file at `path` could not be opened; saving is refused so it is not overwritten.
     open_error: Option<String>,
-    tool: Tool,
+    brush: Brush,
     camera: Camera,
     stroke: Option<Stroke>,
-    ghost: Option<Ghost>,
+    ghost: Vec<Ghost>,
     camera_drag: Option<CameraDrag>,
     /// The view's bounds in the window, as last laid out.
     viewport: Bounds<Pixels>,
@@ -212,10 +224,10 @@ impl Editor {
             doc,
             path,
             open_error,
-            tool: Tool::Build,
+            brush: Brush::Paint(Tool::Build),
             camera,
             stroke: None,
-            ghost: None,
+            ghost: Vec::new(),
             camera_drag: None,
             viewport: Bounds::default(),
             renderer: Renderer::new().map_err(|e| e.to_string()),
@@ -261,32 +273,58 @@ impl Editor {
     }
 
     /// What the brush would do under the pointer.
-    fn ghost_at(&self, position: Point<Pixels>) -> Option<Ghost> {
+    /// What the brush would do under the pointer: one module to build or erase, or every
+    /// module of the house whose dice it would roll.
+    fn ghost_at(&self, position: Point<Pixels>) -> Vec<Ghost> {
         if !self.viewport.contains(&position) {
-            return None;
+            return Vec::new();
         }
         let (plan, style) = (self.doc.plan(), self.doc.style());
-        let hit = pick(plan, style, self.ray_at(position))?;
-        match self.tool {
-            Tool::Build => {
-                let cell = hit.build_target()?;
-                let free = !plan.contains(cell) && (0..=style.max_level).contains(&cell.y);
-                free.then_some(Ghost::Build(cell))
-            }
-            Tool::Erase => match hit {
-                Hit::Module { cell, .. } => Some(Ghost::Erase(cell)),
-                Hit::Ground { .. } => None,
-            },
+        let Some(hit) = pick(plan, style, self.ray_at(position)) else {
+            return Vec::new();
+        };
+        match (self.brush, hit) {
+            (Brush::Paint(Tool::Build), hit) => hit
+                .build_target()
+                .filter(|&c| !plan.contains(c) && (0..=style.max_level).contains(&c.y))
+                .map(Ghost::Build)
+                .into_iter()
+                .collect(),
+            (Brush::Paint(Tool::Erase), Hit::Module { cell, .. }) => vec![Ghost::Erase(cell)],
+            (Brush::Dice, Hit::Module { cell, .. }) => hata_gen::houses(plan)
+                .into_iter()
+                .find(|h| h.modules.contains(&cell))
+                .map(|h| h.modules.into_iter().map(Ghost::Dice).collect())
+                .unwrap_or_default(),
+            (_, Hit::Ground { .. }) => Vec::new(),
+        }
+    }
+
+    fn set_brush(&mut self, brush: Brush, cx: &mut Context<Self>) {
+        if self.stroke.is_none() {
+            self.brush = brush;
+            self.ghost.clear();
+            self.changed();
+            cx.notify();
         }
     }
 
     fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
-        if self.stroke.is_none() {
-            self.tool = tool;
-            self.ghost = None;
-            self.changed();
-            cx.notify();
+        self.set_brush(Brush::Paint(tool), cx);
+    }
+
+    /// Roll the dice of the house holding `cell` again: one command, so undo brings it back.
+    fn reroll_house(&mut self, cell: Cell) {
+        let from = self.doc.town().rerolled(cell);
+        let to = from.wrapping_add(1);
+        match self
+            .doc
+            .execute(hata_core::Command::Reroll { cell, from, to })
+        {
+            Ok(()) => self.message = Some("Кубики будинку перекинуто.".into()),
+            Err(e) => self.message = Some(format!("Не перекинуто: {e}").into()),
         }
+        self.doc_changed();
     }
 
     fn commit_stroke(&mut self) {
@@ -305,10 +343,17 @@ impl Editor {
         match event.button {
             MouseButton::Left if self.camera_drag.is_none() => {
                 let (plan, style) = (self.doc.plan(), self.doc.style());
-                if let Some(hit) = pick(plan, style, self.ray_at(event.position)) {
-                    self.stroke = Stroke::begin(self.tool, plan, style, hit);
-                    self.ghost = None;
-                    self.changed();
+                match (self.brush, pick(plan, style, self.ray_at(event.position))) {
+                    (Brush::Paint(tool), Some(hit)) => {
+                        self.stroke = Stroke::begin(tool, plan, style, hit);
+                        self.ghost.clear();
+                        self.changed();
+                    }
+                    (Brush::Dice, Some(Hit::Module { cell, .. })) => {
+                        self.reroll_house(cell);
+                        self.ghost = self.ghost_at(event.position);
+                    }
+                    _ => {}
                 }
             }
             MouseButton::Right | MouseButton::Middle if self.stroke.is_none() => {
@@ -441,11 +486,17 @@ impl Editor {
             }
             let plan = self.shown_plan();
             match self.view {
-                View::Frame => frame_scene(&plan, style, &hata_gen::measure(&plan), self.ghost),
+                View::Frame => {
+                    let (seed, rerolls) = (self.doc.seed(), self.doc.rerolls());
+                    let rises = hata_gen::roof_rises(&plan, style, seed, rerolls);
+                    frame_scene(&plan, style, &hata_gen::measure(&plan), &rises, &self.ghost)
+                }
                 View::House => {
-                    let mut scene = block_scene(&hata_gen::build(&plan, style, self.doc.seed()));
+                    let volume =
+                        hata_gen::build_town(&plan, style, self.doc.seed(), self.doc.rerolls());
+                    let mut scene = block_scene(&volume);
                     // The brush's preview shows over the blocks too.
-                    let ghost = frame_scene(&Plan::default(), style, &[], self.ghost);
+                    let ghost = frame_scene(&Plan::default(), style, &[], &[], &self.ghost);
                     scene.opaque.extend(ghost.opaque);
                     scene.translucent.extend(ghost.translucent);
                     scene
@@ -580,7 +631,7 @@ impl Editor {
                     "tool-build",
                     "Будівельник",
                     "B",
-                    self.tool == Tool::Build,
+                    self.brush == Brush::Paint(Tool::Build),
                     Theme::BUILD,
                 )
                 .on_click(
@@ -592,18 +643,31 @@ impl Editor {
                     "tool-erase",
                     "Гумка",
                     "E",
-                    self.tool == Tool::Erase,
+                    self.brush == Brush::Paint(Tool::Erase),
                     Theme::ERASE,
                 )
                 .on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| this.set_tool(Tool::Erase, cx)),
                 ),
             )
+            .child(
+                tool_button(
+                    "tool-dice",
+                    "Кубики будинку",
+                    "D",
+                    self.brush == Brush::Dice,
+                    Theme::DICE,
+                )
+                .debug_selector(|| "tool-dice".into())
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.set_brush(Brush::Dice, cx)),
+                ),
+            )
             .child(div().text_xs().text_color(rgb(Theme::MUTED)).child(format!(
-                "Модуль {w}×{w}×{h}. Верхній модуль стосу — з дахом (+{r}).",
+                "Модуль {w}×{w}×{h}. Верхній модуль стосу — з дахом; який дах, вирішують \
+                 кубики будинку.",
                 w = style.module_width,
                 h = style.module_height,
-                r = style.roof.rise
             )))
             .child(heading("ВИГЛЯД І ЕКСПОРТ"))
             .child(self.view_section(cx))
@@ -639,6 +703,7 @@ impl Editor {
             .child(self.updates_section(cx))
             .child(heading("КЕРУВАННЯ"))
             .child(hint("ЛКМ", "поставити / стерти"))
+            .child(hint("D, ЛКМ", "нові кубики будинку"))
             .child(hint("ЛКМ, протяг", "ряд на тому ж рівні"))
             .child(hint("ПКМ, протяг", "обертати"))
             .child(hint("СКМ / Shift+ПКМ", "зсунути"))
@@ -925,7 +990,8 @@ impl Editor {
 
     /// Build the houses and write them as a Sponge v3 schematic beside the project.
     fn export(&mut self, cx: &mut Context<Self>) {
-        let volume = hata_gen::build(self.doc.plan(), self.doc.style(), self.doc.seed());
+        let doc = &self.doc;
+        let volume = hata_gen::build_town(doc.plan(), doc.style(), doc.seed(), doc.rerolls());
         let path = self.export_path();
         let written = hata_export::schem::Schematic::from_volume(
             &volume,
@@ -1069,6 +1135,7 @@ impl Render for Editor {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ToolBuild, _, cx| this.set_tool(Tool::Build, cx)))
             .on_action(cx.listener(|this, _: &ToolErase, _, cx| this.set_tool(Tool::Erase, cx)))
+            .on_action(cx.listener(|this, _: &ToolDice, _, cx| this.set_brush(Brush::Dice, cx)))
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
             .on_action(cx.listener(|this, _: &Save, _, cx| {
@@ -1212,7 +1279,10 @@ mod tests {
 
         // E picks the eraser; a click on the stacked module removes it.
         cx.simulate_keystrokes("e");
-        assert_eq!(editor.read_with(cx, |e, _| e.tool), Tool::Erase);
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.brush),
+            Brush::Paint(Tool::Erase)
+        );
         draw(cx);
         let top = pixel(&editor, cx, Vec3::new(3.5, 14.0, 3.5));
         click(cx, top);
@@ -1365,5 +1435,82 @@ mod tests {
         });
         assert_eq!(back.solid().count(), built.len());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_dice_brush_rolls_one_house_again_and_undo_brings_it_back() {
+        let path =
+            std::env::temp_dir().join(format!("hata-editor-dice-{}.json", std::process::id()));
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (editor, cx) = app.add_window_view({
+            let path = path.clone();
+            |window, cx| Editor::new(path, None, window, cx)
+        });
+        draw(cx);
+        // Two houses: one of two modules, one lone module apart from it.
+        for (x, z) in [(0, 0), (1, 0), (4, 0)] {
+            let at = pixel(&editor, cx, ground(x, z));
+            click(cx, at);
+        }
+        assert_eq!(modules(&editor, cx).len(), 3);
+        let blocks = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |e, _| {
+                let d = &e.doc;
+                hata_gen::build_town(d.plan(), d.style(), d.seed(), d.rerolls())
+            })
+        };
+        let part = |v: &hata_gen::Volume, second: bool| -> Vec<([i32; 3], String)> {
+            v.iter()
+                .filter(|(q, _)| (q[0] >= 21) == second)
+                .map(|(q, b)| (q, b.to_owned()))
+                .collect()
+        };
+        let before = blocks(&editor, cx);
+
+        click_on(cx, "tool-dice");
+        assert_eq!(editor.read_with(cx, |e, _| e.brush), Brush::Dice);
+        draw(cx);
+        // Over the second module of the first house, the whole house is shown.
+        let over = pixel(&editor, cx, Vec3::new(10.5, 3.5, 3.5));
+        cx.simulate_mouse_move(over, None, Modifiers::default());
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.ghost.clone()),
+            vec![
+                Ghost::Dice(Cell::new(0, 0, 0)),
+                Ghost::Dice(Cell::new(1, 0, 0))
+            ]
+        );
+        click(cx, over);
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.doc.history().last().cloned()),
+            Some(hata_core::Command::Reroll {
+                cell: Cell::new(1, 0, 0),
+                from: 0,
+                to: 1
+            })
+        );
+        assert_eq!(modules(&editor, cx).len(), 3, "the dice build nothing");
+        let after = blocks(&editor, cx);
+        assert_ne!(
+            part(&after, false),
+            part(&before, false),
+            "the house did not change"
+        );
+        assert_eq!(
+            part(&after, true),
+            part(&before, true),
+            "the other house changed"
+        );
+
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(
+            blocks(&editor, cx),
+            before,
+            "undo brings the old house back"
+        );
+        cx.simulate_keystrokes("b 3");
+        assert_eq!(editor.read_with(cx, |e, _| e.brush), Brush::Dice);
+        let _ = std::fs::remove_file(&path);
     }
 }
