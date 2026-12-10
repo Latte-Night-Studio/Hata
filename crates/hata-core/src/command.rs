@@ -3,6 +3,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::addition::{Addition, Additions, Side};
 use crate::{Cell, Plan, Style};
 
 /// An order to change the plan. A command holds only the cells it really changes, so its
@@ -21,6 +22,20 @@ pub enum Command {
     /// (what it is now) to `to`. The house holding that module is built from new dice; every
     /// other house keeps its own.
     Reroll { cell: Cell, from: u32, to: u32 },
+    /// Put `kind` against `side` of module `cell`: the side must be a wall (nothing beside it)
+    /// with no addition yet. A porch or stairs only on the ground floor; stairs only under a
+    /// module, whose door they lead to.
+    Add {
+        cell: Cell,
+        side: Side,
+        kind: Addition,
+    },
+    /// Take `kind` away from `side` of `cell`, where it stands.
+    Remove {
+        cell: Cell,
+        side: Side,
+        kind: Addition,
+    },
 }
 
 /// How many times a house was rerolled, counted on the module each reroll named. A house's dice
@@ -28,16 +43,38 @@ pub enum Command {
 /// undoing gives the same house back.
 pub type Rerolls = BTreeMap<Cell, u32>;
 
-/// What commands change: the modules, the seed the houses are built from (0 at first) and the
-/// houses rerolled since.
+/// What commands change: the modules, the seed the houses are built from (0 at first), the
+/// houses rerolled since and the additions to their walls.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Town {
     pub(crate) plan: Plan,
     pub(crate) seed: u64,
     pub(crate) rerolls: Rerolls,
+    pub(crate) additions: Additions,
 }
 
 impl Town {
+    /// A town made directly, not by commands: for building what is shown or tested.
+    pub fn new(plan: Plan, seed: u64, rerolls: Rerolls, additions: Additions) -> Self {
+        Town {
+            plan,
+            seed,
+            rerolls,
+            additions,
+        }
+    }
+
+    /// The same town with another plan (the plan during a stroke, say).
+    pub fn with_plan(&self, plan: Plan) -> Town {
+        Town {
+            plan,
+            ..self.clone()
+        }
+    }
+
+    pub fn additions(&self) -> &Additions {
+        &self.additions
+    }
     pub fn plan(&self) -> &Plan {
         &self.plan
     }
@@ -77,6 +114,12 @@ pub enum CommandError {
         expected: u32,
         found: u32,
     },
+    /// An addition that cannot stand there, or is not there to take away.
+    Addition {
+        cell: Cell,
+        side: Side,
+        why: &'static str,
+    },
 }
 
 impl fmt::Display for CommandError {
@@ -98,6 +141,9 @@ impl fmt::Display for CommandError {
                 f,
                 "reroll {cell:?} from {expected}, but its count is {found}"
             ),
+            CommandError::Addition { cell, side, why } => {
+                write!(f, "the {side:?} side of {cell:?}: {why}")
+            }
         }
     }
 }
@@ -109,7 +155,9 @@ impl Command {
         match self {
             Command::Build { cells } | Command::Erase { cells } => cells,
             Command::Reseed { .. } => &[],
-            Command::Reroll { cell, .. } => std::slice::from_ref(cell),
+            Command::Reroll { cell, .. }
+            | Command::Add { cell, .. }
+            | Command::Remove { cell, .. } => std::slice::from_ref(cell),
         }
     }
 
@@ -130,6 +178,16 @@ impl Command {
                 cell: *cell,
                 from: *to,
                 to: *from,
+            },
+            Command::Add { cell, side, kind } => Command::Remove {
+                cell: *cell,
+                side: *side,
+                kind: *kind,
+            },
+            Command::Remove { cell, side, kind } => Command::Add {
+                cell: *cell,
+                side: *side,
+                kind: *kind,
             },
         }
     }
@@ -159,6 +217,36 @@ impl Command {
             }
             return Ok(());
         }
+        if let Command::Add { cell, side, kind } = *self {
+            let refuse = |why| Err(CommandError::Addition { cell, side, why });
+            let plan = &town.plan;
+            if !plan.contains(cell) {
+                return Err(CommandError::Missing(cell));
+            }
+            if plan.contains(cell.beside(side.face())) {
+                return refuse("not a wall: a module stands beside it");
+            }
+            if town.additions.contains_key(&(cell, side)) {
+                return refuse("it has an addition already");
+            }
+            if matches!(kind, Addition::Porch | Addition::Stairs) && cell.y != 0 {
+                return refuse("a porch or stairs stands on the ground floor");
+            }
+            if kind == Addition::Stairs && !plan.contains(cell.above()) {
+                return refuse("stairs lead to a floor above: there is none");
+            }
+            return Ok(());
+        }
+        if let Command::Remove { cell, side, kind } = *self {
+            if town.additions.get(&(cell, side)) != Some(&kind) {
+                return Err(CommandError::Addition {
+                    cell,
+                    side,
+                    why: "that addition is not there",
+                });
+            }
+            return Ok(());
+        }
         let plan = &town.plan;
         let cells = self.cells();
         if cells.is_empty() {
@@ -183,7 +271,10 @@ impl Command {
                         return Err(CommandError::Missing(cell));
                     }
                 }
-                Command::Reseed { .. } | Command::Reroll { .. } => unreachable!("answered above"),
+                Command::Reseed { .. }
+                | Command::Reroll { .. }
+                | Command::Add { .. }
+                | Command::Remove { .. } => unreachable!("answered above"),
             }
         }
         Ok(())
@@ -207,6 +298,12 @@ impl Command {
                 } else {
                     town.rerolls.insert(*cell, *to);
                 }
+            }
+            Command::Add { cell, side, kind } => {
+                town.additions.insert((*cell, *side), *kind);
+            }
+            Command::Remove { cell, side, .. } => {
+                town.additions.remove(&(*cell, *side));
             }
         }
         Ok(())

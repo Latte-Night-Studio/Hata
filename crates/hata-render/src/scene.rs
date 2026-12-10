@@ -151,6 +151,12 @@ pub enum Ghost {
     Erase(Cell),
     /// This module's house would get new dice (one ghost for each of its modules).
     Dice(Cell),
+    /// An addition would be put against this side of the module, or taken away from it.
+    Wall {
+        cell: Cell,
+        face: hata_core::Face,
+        remove: bool,
+    },
 }
 
 /// A colour as written by a designer: sRGB hex and opacity. [`linear`] decodes it for the
@@ -193,6 +199,9 @@ impl Look {
     const GHOST_BUILD_FILL: [f32; 4] = rgba(0x58e0b0, 0.22);
     const GHOST_ERASE_FILL: [f32; 4] = rgba(0xff5a4f, 0.40);
     const GHOST_DICE_FILL: [f32; 4] = rgba(0xf2c14e, 0.35);
+    const GHOST_WALL_FILL: [f32; 4] = rgba(0x7fb4ff, 0.40);
+    /// How far out from the wall the preview of an addition reaches, in blocks.
+    const GHOST_WALL_DEPTH: f32 = 3.0;
     /// Thickness of a frame beam, in blocks.
     const BEAM_WIDTH: f32 = 0.22;
     const GHOST_BEAM_WIDTH: f32 = 0.16;
@@ -367,6 +376,26 @@ pub fn frame_scene(
                     linear(Look::GHOST_DICE_FILL),
                 ));
             }
+            Ghost::Wall { cell, face, remove } => {
+                // A slab before the wall, as deep as what would stand there.
+                let o = style.origin(cell);
+                let d = Look::GHOST_WALL_DEPTH;
+                let (min, extent) = match face {
+                    hata_core::Face::NegX => (o - Vec3::X * d, Vec3::new(d, size.y, size.z)),
+                    hata_core::Face::PosX => (o + Vec3::X * size.x, Vec3::new(d, size.y, size.z)),
+                    hata_core::Face::NegZ => (o - Vec3::Z * d, Vec3::new(size.x, size.y, d)),
+                    hata_core::Face::PosZ => (o + Vec3::Z * size.z, Vec3::new(size.x, size.y, d)),
+                    _ => continue,
+                };
+                let fill = if remove {
+                    Look::GHOST_ERASE_FILL
+                } else {
+                    Look::GHOST_WALL_FILL
+                };
+                scene
+                    .translucent
+                    .push(Instance::aabb(min, extent, linear(fill)));
+            }
         }
     }
     scene
@@ -423,7 +452,8 @@ mod tests {
         .into_iter()
         .collect();
         let frames = hata_gen::measure(&plan);
-        let rises = hata_gen::roof_rises(&plan, style, 0, &Default::default());
+        let town = hata_core::Town::new(plan.clone(), 0, Default::default(), Default::default());
+        let rises = hata_gen::roof_rises(&town, style);
         let scene = frame_scene(
             &plan,
             style,

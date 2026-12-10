@@ -2,7 +2,7 @@
 //! as high as the roof the generator builds there (R-ROOF-PROFILE, «каркас показує висоту даху
 //! саме цього будинку»).
 
-use hata_core::{Cell, Plan, Rerolls, style::MEDIEVAL};
+use hata_core::{Cell, Plan, Rerolls, Town, style::MEDIEVAL};
 use hata_render::frame_scene;
 
 #[test]
@@ -11,9 +11,9 @@ fn the_frame_draws_each_house_s_roof_as_high_as_its_blocks() {
     let plan: Plan = [0, 3, 6].map(|x| Cell::new(x, 0, 0)).into_iter().collect();
     let mut heights = std::collections::BTreeSet::new();
     for seed in 0..30 {
-        let rerolls = Rerolls::new();
-        let volume = hata_gen::build_town(&plan, &MEDIEVAL, seed, &rerolls);
-        let rises = hata_gen::roof_rises(&plan, &MEDIEVAL, seed, &rerolls);
+        let town = Town::new(plan.clone(), seed, Rerolls::new(), Default::default());
+        let volume = hata_gen::build_town(&town, &MEDIEVAL);
+        let rises = hata_gen::roof_rises(&town, &MEDIEVAL);
         let frames = hata_gen::measure(&plan);
         let scene = frame_scene(&plan, &MEDIEVAL, &frames, &rises, &[]);
         for x0 in [0, 21, 42] {

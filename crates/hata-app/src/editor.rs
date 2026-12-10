@@ -14,7 +14,8 @@ use gpui::{
     ScrollEvent, SharedString, Stateful, Window, actions, canvas, div, prelude::*, px, rgb,
 };
 use hata_core::{
-    Cell, Document, Hit, Plan, Project, Ray, Stroke, Tool, pick, pick_at_level, plane_cell, style,
+    Addition, Cell, Document, Face, Hit, Plan, Project, Ray, Stroke, Tool, pick, pick_at_level,
+    plane_cell, style,
 };
 use hata_render::{
     Camera, Ghost, Renderer, Scene, Textures, block_field, block_scene, frame_scene,
@@ -36,7 +37,10 @@ actions!(
         Reroll,
         Export,
         BrushBigger,
-        BrushSmaller
+        BrushSmaller,
+        ToolPorch,
+        ToolAwning,
+        ToolStairs
     ]
 );
 
@@ -53,6 +57,9 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("2", ToolErase, context),
         KeyBinding::new("d", ToolDice, context),
         KeyBinding::new("3", ToolDice, context),
+        KeyBinding::new("g", ToolPorch, context),
+        KeyBinding::new("n", ToolAwning, context),
+        KeyBinding::new("s", ToolStairs, context),
         KeyBinding::new("]", BrushBigger, context),
         KeyBinding::new("[", BrushSmaller, context),
         KeyBinding::new("ctrl-z", Undo, context),
@@ -88,6 +95,7 @@ impl Theme {
     const BUILD: u32 = 0x58e0b0;
     const ERASE: u32 = 0xff6a5f;
     const DICE: u32 = 0xf2c14e;
+    const ADD: u32 = 0x7fb4ff;
     const ON_ACCENT: u32 = 0x10241d;
     const WARN: u32 = 0xffc46b;
 }
@@ -168,12 +176,13 @@ struct FrameKey {
     height: u32,
 }
 
-/// What a left click in the view does: paint modules with a tool, or roll one house's dice
-/// again (R-REROLL).
+/// What a left click in the view does: paint modules with a tool, roll one house's dice again
+/// (R-REROLL), or put an addition against a wall (or take it away).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Brush {
     Paint(Tool),
     Dice,
+    Add(Addition),
 }
 
 pub struct Editor {
@@ -350,7 +359,17 @@ impl Editor {
                 .find(|h| h.modules.contains(&cell))
                 .map(|h| h.modules.into_iter().map(Ghost::Dice).collect())
                 .unwrap_or_default(),
-            (Brush::Dice, Hit::Ground { .. }) => Vec::new(),
+            (Brush::Add(kind), Hit::Module { cell, face, .. }) => self
+                .wall_command(kind, cell, face)
+                .filter(|c| c.check(self.doc.town(), style).is_ok())
+                .map(|c| Ghost::Wall {
+                    cell,
+                    face,
+                    remove: matches!(c, hata_core::Command::Remove { .. }),
+                })
+                .into_iter()
+                .collect(),
+            (Brush::Dice | Brush::Add(_), Hit::Ground { .. }) => Vec::new(),
         }
     }
 
@@ -376,6 +395,39 @@ impl Editor {
             self.changed();
             cx.notify();
         }
+    }
+
+    /// What a click of the addition brush on `face` of `cell` asks for: take `kind` away if it
+    /// stands there, else put it there. `None` for the top and bottom of a module.
+    fn wall_command(&self, kind: Addition, cell: Cell, face: Face) -> Option<hata_core::Command> {
+        let side = hata_core::Side::of(face)?;
+        Some(if self.doc.additions().get(&(cell, side)) == Some(&kind) {
+            hata_core::Command::Remove { cell, side, kind }
+        } else {
+            hata_core::Command::Add { cell, side, kind }
+        })
+    }
+
+    /// Put an addition against a wall, or take it away: one command.
+    fn click_wall(&mut self, kind: Addition, cell: Cell, face: Face) {
+        let Some(command) = self.wall_command(kind, cell, face) else {
+            return;
+        };
+        let removing = matches!(command, hata_core::Command::Remove { .. });
+        match self.doc.execute(command) {
+            Ok(()) => {
+                self.message = Some(
+                    if removing {
+                        format!("Прибрано: {}.", addition_name(kind))
+                    } else {
+                        format!("Додано: {}.", addition_name(kind))
+                    }
+                    .into(),
+                )
+            }
+            Err(e) => self.message = Some(format!("Не додано: {e}").into()),
+        }
+        self.doc_changed();
     }
 
     /// Roll the dice of the house holding `cell` again: one command, so undo brings it back.
@@ -416,6 +468,10 @@ impl Editor {
                     }
                     (Brush::Dice, Some(Hit::Module { cell, .. })) => {
                         self.reroll_house(cell);
+                        self.ghost = self.ghost_at(event.position);
+                    }
+                    (Brush::Add(kind), Some(Hit::Module { cell, face, .. })) => {
+                        self.click_wall(kind, cell, face);
                         self.ghost = self.ghost_at(event.position);
                     }
                     _ => {}
@@ -580,14 +636,14 @@ impl Editor {
         }
         let style = self.doc.style();
         let plan = self.shown_plan();
-        let (seed, rerolls) = (self.doc.seed(), self.doc.rerolls());
+        let town = self.doc.town().with_plan(plan.clone());
         match self.view {
             View::Frame => {
-                let rises = hata_gen::roof_rises(&plan, style, seed, rerolls);
+                let rises = hata_gen::roof_rises(&town, style);
                 frame_scene(&plan, style, &hata_gen::measure(&plan), &rises, &self.ghost)
             }
             View::House => {
-                let volume = self.builder.build(&plan, style, seed, rerolls);
+                let volume = self.builder.build(&town, style);
                 let mut scene = match &mut self.textures {
                     Some(textures) => {
                         let scene = textured_block_scene(&volume, textures);
@@ -745,6 +801,7 @@ impl Editor {
                 ),
             )
             .child(self.radius_row(cx))
+            .child(self.additions_row(cx))
             .child(div().text_xs().text_color(rgb(Theme::MUTED)).child(format!(
                 "Модуль {w}×{w}×{h}. Верхній модуль стосу — з дахом; який дах, вирішують \
                  кубики будинку.",
@@ -787,6 +844,7 @@ impl Editor {
             .child(hint("ЛКМ", "поставити / стерти"))
             .child(hint("D, ЛКМ", "нові кубики будинку"))
             .child(hint("[ / ]", "менший / більший пензель"))
+            .child(hint("G / N / S, ЛКМ", "ґанок / навіс / сходи"))
             .child(hint("ЛКМ, протяг", "ряд на тому ж рівні"))
             .child(hint("ПКМ, протяг", "обертати"))
             .child(hint("СКМ / Shift+ПКМ", "зсунути"))
@@ -1074,9 +1132,7 @@ impl Editor {
     /// Build the houses and write them as a Sponge v3 schematic beside the project.
     fn export(&mut self, cx: &mut Context<Self>) {
         let doc = &self.doc;
-        let volume = self
-            .builder
-            .build(doc.plan(), doc.style(), doc.seed(), doc.rerolls());
+        let volume = self.builder.build(doc.town(), doc.style());
         let path = self.export_path();
         let written = hata_export::schem::Schematic::from_volume(
             &volume,
@@ -1092,6 +1148,43 @@ impl Editor {
             Err(e) => format!("Не експортовано: {e}").into(),
         });
         cx.notify();
+    }
+
+    /// The addition brushes, one button each, the chosen one lit.
+    fn additions_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut row = div().flex().gap_1();
+        for (kind, id, key) in [
+            (Addition::Porch, "tool-porch", "G"),
+            (Addition::Awning, "tool-awning", "N"),
+            (Addition::Stairs, "tool-stairs", "S"),
+        ] {
+            let active = self.brush == Brush::Add(kind);
+            let (bg, fg) = if active {
+                (Theme::ADD, Theme::ON_ACCENT)
+            } else {
+                (Theme::BUTTON, Theme::TEXT)
+            };
+            let label: SharedString = format!("{} {key}", addition_name(kind)).into();
+            row = row.child(
+                div()
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .py_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgb(bg))
+                    .text_color(rgb(fg))
+                    .text_xs()
+                    .child(label)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.set_brush(Brush::Add(kind), cx)
+                    })),
+            );
+        }
+        row
     }
 
     /// The brush's size: one button for each radius, the current one lit.
@@ -1186,6 +1279,15 @@ impl Editor {
     }
 }
 
+/// An addition as the panel names it.
+fn addition_name(kind: Addition) -> &'static str {
+    match kind {
+        Addition::Porch => "Ґанок",
+        Addition::Awning => "Навіс",
+        Addition::Stairs => "Сходи",
+    }
+}
+
 fn style_name(id: &str) -> &str {
     match id {
         "medieval" => "Medieval",
@@ -1266,6 +1368,15 @@ impl Render for Editor {
             .on_action(cx.listener(|this, _: &ToolBuild, _, cx| this.set_tool(Tool::Build, cx)))
             .on_action(cx.listener(|this, _: &ToolErase, _, cx| this.set_tool(Tool::Erase, cx)))
             .on_action(cx.listener(|this, _: &ToolDice, _, cx| this.set_brush(Brush::Dice, cx)))
+            .on_action(cx.listener(|this, _: &ToolPorch, _, cx| {
+                this.set_brush(Brush::Add(Addition::Porch), cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToolAwning, _, cx| {
+                this.set_brush(Brush::Add(Addition::Awning), cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToolStairs, _, cx| {
+                this.set_brush(Brush::Add(Addition::Stairs), cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &BrushBigger, _, cx| this.set_radius(this.radius + 1, cx)),
             )
@@ -1593,7 +1704,7 @@ mod tests {
         let blocks = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
             editor.read_with(cx, |e, _| {
                 let d = &e.doc;
-                hata_gen::build_town(d.plan(), d.style(), d.seed(), d.rerolls())
+                hata_gen::build_town(d.town(), d.style())
             })
         };
         let part = |v: &hata_gen::Volume, second: bool| -> Vec<([i32; 3], String)> {
@@ -1689,6 +1800,68 @@ mod tests {
         assert_eq!(built, square);
         cx.simulate_keystrokes("ctrl-z");
         assert!(modules(&editor, cx).is_empty(), "one click, one undo");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_addition_brushes_put_and_take_away_what_stands_against_a_wall() {
+        let path =
+            std::env::temp_dir().join(format!("hata-editor-additions-{}.json", std::process::id()));
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (editor, cx) = app.add_window_view({
+            let path = path.clone();
+            |window, cx| Editor::new(path, None, window, cx)
+        });
+        draw(cx);
+        let at = pixel(&editor, cx, ground(0, 0));
+        click(cx, at);
+        assert_eq!(modules(&editor, cx), vec![Cell::new(0, 0, 0)]);
+        click_on(cx, "tool-porch");
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.brush),
+            Brush::Add(Addition::Porch)
+        );
+        draw(cx);
+        // The middle of the module, a little up: the ray meets one of its walls.
+        let wall = pixel(&editor, cx, Vec3::new(3.5, 2.0, 3.5));
+        cx.simulate_mouse_move(wall, None, Modifiers::default());
+        let ghost = editor.read_with(cx, |e, _| e.ghost.clone());
+        let Some(&Ghost::Wall { cell, face, remove }) = ghost.first() else {
+            panic!("no wall under the pointer: {ghost:?}");
+        };
+        assert_eq!(cell, Cell::new(0, 0, 0));
+        assert!(!remove);
+        let side = hata_core::Side::of(face).unwrap();
+        click(cx, wall);
+        let additions =
+            |cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.doc.additions().clone());
+        assert_eq!(additions(cx).get(&(cell, side)), Some(&Addition::Porch));
+        // Over it again, the same brush offers to take it away; a click does.
+        cx.simulate_mouse_move(wall, None, Modifiers::default());
+        assert!(matches!(
+            editor.read_with(cx, |e, _| e.ghost.first().copied()),
+            Some(Ghost::Wall { remove: true, .. })
+        ));
+        click(cx, wall);
+        assert!(additions(cx).is_empty());
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(additions(cx).get(&(cell, side)), Some(&Addition::Porch));
+        // Stairs need a floor above: no preview, and a click is refused with a message.
+        cx.simulate_keystrokes("s");
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.brush),
+            Brush::Add(Addition::Stairs)
+        );
+        cx.simulate_mouse_move(wall, None, Modifiers::default());
+        assert!(editor.read_with(cx, |e, _| e.ghost.is_empty()));
+        click(cx, wall);
+        assert_eq!(additions(cx).len(), 1);
+        assert!(
+            editor
+                .read_with(cx, |e, _| e.message.clone())
+                .is_some_and(|m| m.starts_with("Не додано")),
+        );
         let _ = std::fs::remove_file(&path);
     }
 }

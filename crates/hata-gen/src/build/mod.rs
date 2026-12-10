@@ -4,6 +4,7 @@
 //! own dice, seeded from the town's seed and the house's first module, so equal shapes come
 //! out different and the same input always gives the same blocks.
 
+mod additions;
 mod dice;
 mod palette;
 mod passes;
@@ -18,18 +19,19 @@ pub use volume::{Volume, state};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use hata_core::{Cell, Plan, Rerolls, Style};
+use hata_core::{Addition, Additions, Cell, Plan, Rerolls, Side, Style, Town};
 
 use crate::{House, ModuleFrame, houses, measure};
 
 /// What a pass works with: the plan, the style, every house and module as processing measured
-/// them, and the town's seed.
+/// them, the town's seed and the additions to its walls.
 pub struct Context<'a> {
     pub plan: &'a Plan,
     pub style: &'a Style,
     pub houses: &'a [House],
     pub frames: &'a [ModuleFrame],
     pub seed: u64,
+    pub additions: &'a Additions,
 }
 
 /// The rerolls counted on a house's modules.
@@ -50,17 +52,17 @@ fn house_dice(seed: u64, rerolls: &Rerolls, house: &House) -> Dice {
 
 /// What every house of the plan looks like, in the order of [`houses`]: the palette
 /// [`build_town`] builds it from.
-pub fn looks(plan: &Plan, style: &Style, seed: u64, rerolls: &Rerolls) -> Vec<Palette> {
-    houses(plan)
+pub fn looks(town: &Town, style: &Style) -> Vec<Palette> {
+    houses(town.plan())
         .iter()
-        .map(|house| palette(style, &mut house_dice(seed, rerolls, house)))
+        .map(|house| palette(style, &mut house_dice(town.seed(), town.rerolls(), house)))
         .collect()
 }
 
 /// How high each house's roof rises above its top modules' walls, in the order of [`houses`]:
 /// what the frame view draws (R-ROOF-PROFILE).
-pub fn roof_rises(plan: &Plan, style: &Style, seed: u64, rerolls: &Rerolls) -> Vec<f32> {
-    looks(plan, style, seed, rerolls)
+pub fn roof_rises(town: &Town, style: &Style) -> Vec<f32> {
+    looks(town, style)
         .iter()
         .map(|look| look.roof.rise(style))
         .collect()
@@ -68,12 +70,13 @@ pub fn roof_rises(plan: &Plan, style: &Style, seed: u64, rerolls: &Rerolls) -> V
 
 /// Build every house of the plan from the town's seed, no house rerolled.
 pub fn build(plan: &Plan, style: &Style, seed: u64) -> Volume {
-    build_town(plan, style, seed, &Rerolls::new())
+    let town = Town::new(plan.clone(), seed, Rerolls::new(), Additions::new());
+    build_town(&town, style)
 }
 
 /// Build every house of the plan from the town's seed and the rerolls of single houses.
-pub fn build_town(plan: &Plan, style: &Style, seed: u64, rerolls: &Rerolls) -> Volume {
-    Builder::default().build(plan, style, seed, rerolls)
+pub fn build_town(town: &Town, style: &Style) -> Volume {
+    Builder::default().build(town, style)
 }
 
 /// How far, in modules, a house looks at the plan around it: doors keep two modules of open
@@ -81,7 +84,7 @@ pub fn build_town(plan: &Plan, style: &Style, seed: u64, rerolls: &Rerolls) -> V
 const REACH: i32 = 2;
 
 /// Everything a house's blocks depend on (R-REBUILD): its modules, the modules of the plan within
-/// its reach, the style, the seed and its reroll count.
+/// its reach, the additions to its walls, the style, the seed and its reroll count.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct HouseKey {
     style: &'static str,
@@ -89,10 +92,12 @@ struct HouseKey {
     rerolls: u64,
     modules: Vec<Cell>,
     around: Vec<Cell>,
+    additions: Vec<(Cell, Side, Addition)>,
 }
 
 impl HouseKey {
-    fn of(plan: &Plan, style: &Style, seed: u64, rerolls: &Rerolls, house: &House) -> Self {
+    fn of(town: &Town, style: &Style, house: &House) -> Self {
+        let (plan, seed, rerolls) = (town.plan(), town.seed(), town.rerolls());
         let own: BTreeSet<Cell> = house.modules.iter().copied().collect();
         let mut around = BTreeSet::new();
         for m in &house.modules {
@@ -113,6 +118,12 @@ impl HouseKey {
             rerolls: reroll_count(rerolls, house),
             modules: house.modules.clone(),
             around: around.into_iter().collect(),
+            additions: town
+                .additions()
+                .iter()
+                .filter(|((cell, _), _)| own.contains(cell))
+                .map(|(&(cell, side), &kind)| (cell, side, kind))
+                .collect(),
         }
     }
 }
@@ -140,7 +151,8 @@ impl Builder {
 
     /// The town's blocks, as [`build_town`] gives them; houses unchanged since the last call
     /// are not built again. Houses no longer in the town are forgotten.
-    pub fn build(&mut self, plan: &Plan, style: &Style, seed: u64, rerolls: &Rerolls) -> Volume {
+    pub fn build(&mut self, town: &Town, style: &Style) -> Volume {
+        let plan = town.plan();
         let houses = houses(plan);
         let frames = measure(plan);
         let cx = Context {
@@ -148,17 +160,18 @@ impl Builder {
             style,
             houses: &houses,
             frames: &frames,
-            seed,
+            seed: town.seed(),
+            additions: town.additions(),
         };
         let mut kept = HashMap::new();
         let mut volume = Volume::default();
         for house in &houses {
-            let key = HouseKey::of(plan, style, seed, rerolls, house);
+            let key = HouseKey::of(town, style, house);
             let blocks = match self.cache.remove(&key) {
                 Some(blocks) => blocks,
                 None => {
                     self.built += 1;
-                    Arc::new(build_house(&cx, rerolls, house))
+                    Arc::new(build_house(&cx, town.rerolls(), house))
                 }
             };
             for (at, state) in blocks.iter() {
@@ -186,6 +199,7 @@ fn build_house(cx: &Context, rerolls: &Rerolls, house: &House) -> Volume {
     roof::roof(&job, &mut dice, &mut volume);
     let door = passes::openings(&job, &mut dice, &mut volume);
     passes::chimney(&job, &mut dice, &mut volume);
+    additions::additions(&job, &mut volume);
     passes::extras(&job, door, &mut dice, &mut volume);
     volume
 }

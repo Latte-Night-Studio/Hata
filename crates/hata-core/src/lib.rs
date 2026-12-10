@@ -4,6 +4,7 @@
 //! Nothing here knows about a window or a GPU: the editor, the command line and the tests all
 //! drive the same [`Document`].
 
+mod addition;
 mod cell;
 mod command;
 mod document;
@@ -13,6 +14,7 @@ mod project;
 mod stroke;
 pub mod style;
 
+pub use addition::{Addition, Additions, Side};
 pub use cell::{Cell, Face};
 pub use command::{Command, CommandError, Rerolls, Town};
 pub use document::Document;

@@ -2,7 +2,7 @@
 //! `[w·cx, w·cx + w)` × `[h·cy, h·cy + h)` × `[w·cz, w·cz + w)`. Inside a module, `rx`, `dy`,
 //! `rz` count from its corner.
 
-use hata_core::{Cell, Face};
+use hata_core::{Addition, Cell, Face, Side};
 
 use super::roof::RoofProfile;
 use super::{Context, Dice, Palette, Volume, state};
@@ -28,7 +28,7 @@ impl Job<'_> {
         [cell.x * self.w(), cell.y * self.h(), cell.z * self.w()]
     }
 
-    fn is_wall(&self, cell: Cell, side: Face) -> bool {
+    pub(super) fn is_wall(&self, cell: Cell, side: Face) -> bool {
         !self.cx.plan.contains(cell.beside(side))
     }
 
@@ -36,11 +36,11 @@ impl Job<'_> {
         self.cx.frames.iter().find(|f| f.cell == cell)
     }
 
-    fn log(&self, axis: &str) -> String {
+    pub(super) fn log(&self, axis: &str) -> String {
         state(&format!("{}_log", self.palette.wood), &[("axis", axis)])
     }
 
-    fn planks(&self) -> String {
+    pub(super) fn planks(&self) -> String {
         state(&format!("{}_planks", self.palette.wood), &[])
     }
 
@@ -54,14 +54,33 @@ impl Job<'_> {
         )
     }
 
+    /// What stands against one of this house's walls (`House::walls`): an addition named there
+    /// that can stand now (a porch or stairs on the ground floor; stairs under a module whose
+    /// same side is a wall too). Any other is left unbuilt and changes nothing.
+    pub(super) fn addition(&self, cell: Cell, side: Face) -> Option<Addition> {
+        let s = Side::of(side)?;
+        let kind = self.cx.additions.get(&(cell, s)).copied()?;
+        let stands = self.house.modules.contains(&cell)
+            && match kind {
+                Addition::Awning => true,
+                Addition::Porch => cell.y == 0,
+                Addition::Stairs => {
+                    cell.y == 0
+                        && self.house.modules.contains(&cell.above())
+                        && self.is_wall(cell.above(), side)
+                }
+            };
+        stands.then_some(kind)
+    }
+
     /// Whether the block position lies inside any module of the plan.
-    fn inside_any_module(&self, at: [i32; 3]) -> bool {
+    pub(super) fn inside_any_module(&self, at: [i32; 3]) -> bool {
         self.cx.plan.contains(self.cell_of(at))
     }
 }
 
 /// The axis along a wall on `side`, as a log's `axis`.
-fn along(side: Face) -> &'static str {
+pub(super) fn along(side: Face) -> &'static str {
     match side {
         Face::NegZ | Face::PosZ => "x",
         _ => "z",
@@ -69,7 +88,7 @@ fn along(side: Face) -> &'static str {
 }
 
 /// Which way `side` faces, as Minecraft names directions.
-fn facing(side: Face) -> &'static str {
+pub(super) fn facing(side: Face) -> &'static str {
     match side {
         Face::NegZ => "north",
         Face::PosZ => "south",
@@ -151,19 +170,23 @@ pub fn shell(job: &Job, volume: &mut Volume) {
 /// ground.
 pub(crate) fn door_side(job: &Job, dice: &mut Dice) -> Option<(Cell, Face)> {
     let plan = job.cx.plan;
+    // R-DOOR with additions: never behind outside stairs; on a porch's wall when there is one.
     let ground: Vec<(Cell, Face)> = job
         .house
         .walls
         .iter()
         .copied()
         .filter(|(c, _)| c.y == 0)
+        .filter(|&(c, s)| job.addition(c, s) != Some(Addition::Stairs))
         .collect();
+    let porch = |&(c, s): &(Cell, Face)| job.addition(c, s) == Some(Addition::Porch);
     let clear = |(c, s): &(Cell, Face)| !plan.contains(c.beside(*s).beside(*s));
     let long_side = |(_, s): &(Cell, Face)| match job.house.long_axis {
         Axis::X => matches!(s, Face::NegZ | Face::PosZ),
         Axis::Z => matches!(s, Face::NegX | Face::PosX),
     };
-    let tiers: [Vec<(Cell, Face)>; 3] = [
+    let tiers: [Vec<(Cell, Face)>; 4] = [
+        ground.iter().copied().filter(porch).collect(),
         ground
             .iter()
             .copied()
@@ -178,7 +201,7 @@ pub(crate) fn door_side(job: &Job, dice: &mut Dice) -> Option<(Cell, Face)> {
 }
 
 /// A position on the wall row of `side`, `t` along it, `dy` up, inside the module.
-fn on_wall(job: &Job, cell: Cell, side: Face, t: i32, dy: i32) -> [i32; 3] {
+pub(super) fn on_wall(job: &Job, cell: Cell, side: Face, t: i32, dy: i32) -> [i32; 3] {
     let (o, last) = (job.origin(cell), job.w() - 1);
     match side {
         Face::NegZ => [o[0] + t, o[1] + dy, o[2]],
@@ -189,7 +212,7 @@ fn on_wall(job: &Job, cell: Cell, side: Face, t: i32, dy: i32) -> [i32; 3] {
 }
 
 /// The same position one block outside the wall.
-fn outside(at: [i32; 3], side: Face) -> [i32; 3] {
+pub(super) fn outside(at: [i32; 3], side: Face) -> [i32; 3] {
     match side {
         Face::NegZ => [at[0], at[1], at[2] - 1],
         Face::PosZ => [at[0], at[1], at[2] + 1],
@@ -273,7 +296,7 @@ pub fn openings(job: &Job, dice: &mut Dice, volume: &mut Volume) -> Option<(Cell
     door
 }
 
-fn opposite(side: Face) -> Face {
+pub(super) fn opposite(side: Face) -> Face {
     match side {
         Face::NegZ => Face::PosZ,
         Face::PosZ => Face::NegZ,
@@ -285,7 +308,7 @@ fn opposite(side: Face) -> Face {
 }
 
 /// The stairs made of a foundation stone.
-fn stairs_of(stone: &str) -> String {
+pub(super) fn stairs_of(stone: &str) -> String {
     match stone {
         "stone_bricks" => "stone_brick_stairs".into(),
         "mossy_stone_bricks" => "mossy_stone_brick_stairs".into(),

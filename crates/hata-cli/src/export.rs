@@ -37,7 +37,13 @@ pub fn generate(path: &str, out: &str, args: &[String]) -> Result<Value> {
         "v2" => Format::V2,
         other => bail!("--format: {other:?} is not v2 or v3"),
     };
-    let volume = hata_gen::build_town(doc.plan(), doc.style(), seed, doc.rerolls());
+    let town = hata_core::Town::new(
+        doc.plan().clone(),
+        seed,
+        doc.rerolls().clone(),
+        doc.additions().clone(),
+    );
+    let volume = hata_gen::build_town(&town, doc.style());
     let schematic = Schematic::from_volume(&volume, data_version)?;
     let bytes = schematic.write(format);
     std::fs::write(out, &bytes).with_context(|| format!("writing {out}"))?;
@@ -59,9 +65,10 @@ pub fn generate(path: &str, out: &str, args: &[String]) -> Result<Value> {
     }))
 }
 
-/// Plans that between them use every part the builder makes: a lone module, a row, an L, a
-/// stack, an overhang and houses close to each other.
-fn sweep_plans() -> Vec<Plan> {
+/// Towns that between them use every part the builder makes: a lone module, a row, an L, a
+/// stack, an overhang, houses close to each other, and every addition on every side.
+fn sweep_towns() -> Vec<hata_core::Town> {
+    use hata_core::{Addition, Additions, Rerolls, Side, Town};
     let shapes: [&[(i32, i32, i32)]; 8] = [
         &[(0, 0, 0)],
         &[(0, 0, 0), (1, 0, 0), (2, 0, 0)],
@@ -72,10 +79,28 @@ fn sweep_plans() -> Vec<Plan> {
         &[(0, 0, 0), (0, 1, 0), (1, 1, 0)],
         &[(0, 0, 0), (2, 0, 0), (0, 0, 2), (2, 0, 2)],
     ];
-    shapes
+    let plan_of =
+        |s: &[(i32, i32, i32)]| -> Plan { s.iter().map(|&(x, y, z)| Cell::new(x, y, z)).collect() };
+    let mut towns: Vec<Town> = shapes
         .iter()
-        .map(|s| s.iter().map(|&(x, y, z)| Cell::new(x, y, z)).collect())
-        .collect()
+        .map(|s| Town::new(plan_of(s), 0, Rerolls::new(), Additions::new()))
+        .collect();
+    // Two-storey houses with a porch, stairs and awnings, turned to each side in turn.
+    for (i, side) in Side::ALL.into_iter().enumerate() {
+        let next = Side::ALL[(i + 1) % 4];
+        let across = Side::ALL[(i + 2) % 4];
+        let cells = [(0, 0, 0), (0, 1, 0)];
+        let additions: Additions = [
+            ((Cell::new(0, 0, 0), side), Addition::Porch),
+            ((Cell::new(0, 0, 0), next), Addition::Stairs),
+            ((Cell::new(0, 1, 0), across), Addition::Awning),
+            ((Cell::new(0, 0, 0), across), Addition::Awning),
+        ]
+        .into_iter()
+        .collect();
+        towns.push(Town::new(plan_of(&cells), 0, Rerolls::new(), additions));
+    }
+    towns
 }
 
 pub fn validate(args: &[String]) -> Result<Value> {
@@ -100,12 +125,18 @@ pub fn validate(args: &[String]) -> Result<Value> {
         files.push(arg.clone());
     }
     let seeds: u64 = number(args, "--sweep", 0)?;
-    for (p, plan) in sweep_plans().iter().enumerate() {
+    for (p, town) in sweep_towns().iter().enumerate() {
         for seed in 0..seeds {
-            for (_, state) in hata_gen::build(plan, &style::MEDIEVAL, seed).iter() {
+            let town = hata_core::Town::new(
+                town.plan().clone(),
+                seed,
+                town.rerolls().clone(),
+                town.additions().clone(),
+            );
+            for (_, state) in hata_gen::build_town(&town, &style::MEDIEVAL).iter() {
                 states
                     .entry(state.to_owned())
-                    .or_insert_with(|| format!("sweep plan {p} seed {seed}"));
+                    .or_insert_with(|| format!("sweep town {p} seed {seed}"));
             }
         }
     }

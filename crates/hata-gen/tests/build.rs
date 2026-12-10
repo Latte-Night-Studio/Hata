@@ -4,8 +4,13 @@
 
 use std::collections::BTreeSet;
 
-use hata_core::{Cell, Plan, Rerolls, style::MEDIEVAL};
+use hata_core::{Additions, Cell, Plan, Rerolls, Town, style::MEDIEVAL};
 use hata_gen::{RoofProfile, Volume, build, build_town, looks};
+
+/// A town of this plan, seed and rerolls, with no additions.
+fn town(p: &Plan, seed: u64, rerolls: &Rerolls) -> Town {
+    Town::new(p.clone(), seed, rerolls.clone(), Additions::new())
+}
 
 fn plan(cells: &[(i32, i32, i32)]) -> Plan {
     cells.iter().map(|&(x, y, z)| Cell::new(x, y, z)).collect()
@@ -29,7 +34,7 @@ fn is_post(block: &str) -> bool {
 
 /// The roof profile the dice gave house `i` of the plan.
 fn profile(p: &Plan, seed: u64, i: usize) -> RoofProfile {
-    looks(p, &MEDIEVAL, seed, &Rerolls::new())[i].roof
+    looks(&town(p, seed, &Rerolls::new()), &MEDIEVAL)[i].roof
 }
 
 /// Up to `n` seeds whose first house rolls `wanted`.
@@ -858,7 +863,7 @@ fn r_reroll_new_dice_for_one_house_the_others_keep_theirs() {
     // House one: two modules at x = 0…13; house two: a lone module at x = 28…34.
     let p = plan(&[(0, 0, 0), (1, 0, 0), (4, 0, 0)]);
     let base = build(&p, &MEDIEVAL, 5);
-    assert_eq!(build_town(&p, &MEDIEVAL, 5, &Rerolls::new()), base);
+    assert_eq!(build_town(&town(&p, 5, &Rerolls::new()), &MEDIEVAL), base);
     let part = |v: &Volume, second: bool| -> Vec<([i32; 3], String)> {
         v.iter()
             .filter(|(q, _)| (q[0] >= 21) == second)
@@ -871,14 +876,14 @@ fn r_reroll_new_dice_for_one_house_the_others_keep_theirs() {
         // A reroll counts on whichever module of the house it named.
         for cell in [Cell::new(0, 0, 0), Cell::new(1, 0, 0)] {
             let rerolls = Rerolls::from([(cell, n)]);
-            let v = build_town(&p, &MEDIEVAL, 5, &rerolls);
+            let v = build_town(&town(&p, 5, &rerolls), &MEDIEVAL);
             assert_eq!(
                 part(&v, true),
                 part(&base, true),
                 "n {n}: the other house changed"
             );
             changed += usize::from(part(&v, false) != part(&base, false));
-            seen.insert(format!("{:?}", looks(&p, &MEDIEVAL, 5, &rerolls)[0]));
+            seen.insert(format!("{:?}", looks(&town(&p, 5, &rerolls), &MEDIEVAL)[0]));
         }
     }
     assert!(
@@ -888,7 +893,7 @@ fn r_reroll_new_dice_for_one_house_the_others_keep_theirs() {
     assert!(seen.len() >= 4, "eight counts gave {} looks", seen.len());
     // A count kept on a cell with no module changes nothing.
     let stray = Rerolls::from([(Cell::new(9, 0, 9), 3)]);
-    assert_eq!(build_town(&p, &MEDIEVAL, 5, &stray), base);
+    assert_eq!(build_town(&town(&p, 5, &stray), &MEDIEVAL), base);
 }
 
 #[test]
@@ -916,26 +921,27 @@ fn r_roof_eave_a_roof_never_reaches_into_another_module() {
 #[test]
 fn r_rebuild_a_change_rebuilds_only_the_houses_it_touches() {
     use hata_gen::Builder;
-    let fresh = |p: &Plan, seed: u64, rerolls: &Rerolls| build_town(p, &MEDIEVAL, seed, rerolls);
+    let fresh =
+        |p: &Plan, seed: u64, rerolls: &Rerolls| build_town(&town(p, seed, rerolls), &MEDIEVAL);
     let none = Rerolls::new();
     // Three houses far apart: a row of two at x 0…1, lone ones at x 6 and x 12.
     let mut cells = vec![(0, 0, 0), (1, 0, 0), (6, 0, 0), (12, 0, 0)];
     let mut b = Builder::default();
-    let v = b.build(&plan(&cells), &MEDIEVAL, 3, &none);
+    let v = b.build(&town(&plan(&cells), 3, &none), &MEDIEVAL);
     assert_eq!(v, fresh(&plan(&cells), 3, &none));
     assert_eq!(b.houses_built(), 3);
     // Nothing changed: nothing built.
-    assert_eq!(b.build(&plan(&cells), &MEDIEVAL, 3, &none), v);
+    assert_eq!(b.build(&town(&plan(&cells), 3, &none), &MEDIEVAL), v);
     assert_eq!(b.houses_built(), 3);
     // A module on top of the first house: only that house again.
     cells.push((0, 1, 0));
     let p = plan(&cells);
-    assert_eq!(b.build(&p, &MEDIEVAL, 3, &none), fresh(&p, 3, &none));
+    assert_eq!(b.build(&town(&p, 3, &none), &MEDIEVAL), fresh(&p, 3, &none));
     assert_eq!(b.houses_built(), 4);
     // A reroll of the house at x 6: only it.
     let rerolled = Rerolls::from([(Cell::new(6, 0, 0), 1)]);
     assert_eq!(
-        b.build(&p, &MEDIEVAL, 3, &rerolled),
+        b.build(&town(&p, 3, &rerolled), &MEDIEVAL),
         fresh(&p, 3, &rerolled)
     );
     assert_eq!(b.houses_built(), 5);
@@ -944,13 +950,13 @@ fn r_rebuild_a_change_rebuilds_only_the_houses_it_touches() {
     cells.push((14, 0, 0));
     let p = plan(&cells);
     assert_eq!(
-        b.build(&p, &MEDIEVAL, 3, &rerolled),
+        b.build(&town(&p, 3, &rerolled), &MEDIEVAL),
         fresh(&p, 3, &rerolled)
     );
     assert_eq!(b.houses_built(), 7);
     // Another seed: every house.
     assert_eq!(
-        b.build(&p, &MEDIEVAL, 4, &rerolled),
+        b.build(&town(&p, 4, &rerolled), &MEDIEVAL),
         fresh(&p, 4, &rerolled)
     );
     assert_eq!(b.houses_built(), 11);
@@ -958,7 +964,7 @@ fn r_rebuild_a_change_rebuilds_only_the_houses_it_touches() {
     assert_eq!(b.houses_stored(), 4);
     let fewer = plan(&[(0, 0, 0)]);
     assert_eq!(
-        b.build(&fewer, &MEDIEVAL, 4, &rerolled),
+        b.build(&town(&fewer, 4, &rerolled), &MEDIEVAL),
         fresh(&fewer, 4, &rerolled)
     );
     assert_eq!(b.houses_stored(), 1);
@@ -983,4 +989,196 @@ fn r_rebuild_where_two_houses_meet_the_later_one_wins() {
         what(s),
         "the later house's block stands"
     );
+}
+
+/// A town of this plan with these additions, seed `seed`.
+fn with_additions(
+    cells: &[(i32, i32, i32)],
+    additions: &[((i32, i32, i32), hata_core::Side, hata_core::Addition)],
+    seed: u64,
+) -> Town {
+    let adds: Additions = additions
+        .iter()
+        .map(|&((x, y, z), side, kind)| ((Cell::new(x, y, z), side), kind))
+        .collect();
+    Town::new(plan(cells), seed, Rerolls::new(), adds)
+}
+
+#[test]
+fn r_porch_a_floor_posts_a_railing_and_a_roof_before_the_door() {
+    use hata_core::{Addition, Side};
+    for seed in 0..20 {
+        let t = with_additions(
+            &[(0, 0, 0)],
+            &[((0, 0, 0), Side::North, Addition::Porch)],
+            seed,
+        );
+        let v = build_town(&t, &MEDIEVAL);
+        // The north wall is z = 0; the porch is z = −1 and −2, x = 1…5.
+        for x in 1..=5 {
+            for z in [-1, -2] {
+                assert!(
+                    name(at(&v, x, 0, z)).ends_with("_planks"),
+                    "seed {seed}: floor ({x},0,{z})"
+                );
+            }
+        }
+        for x in [1, 5] {
+            for y in 1..=3 {
+                assert!(is_post(at(&v, x, y, -2)), "seed {seed}: post ({x},{y},-2)");
+            }
+        }
+        assert!(
+            name(at(&v, 2, 1, -2)).ends_with("_fence") && at(&v, 2, 1, -2).contains("west=true")
+        );
+        assert!(
+            name(at(&v, 4, 1, -2)).ends_with("_fence") && at(&v, 4, 1, -2).contains("east=true")
+        );
+        assert_eq!(at(&v, 3, 1, -2), "air", "seed {seed}: the way in");
+        for (z, y) in [(-1, 5), (-2, 4), (-3, 3)] {
+            for x in 0..7 {
+                let b = at(&v, x, y, z);
+                assert!(
+                    b.contains("_stairs") && b.contains("facing=south"),
+                    "seed {seed}: roof ({x},{y},{z}) {b}"
+                );
+            }
+        }
+        // R-DOOR: the door is the porch's, and nothing stands before it.
+        let lower = doors(&v)
+            .into_iter()
+            .find(|(_, b)| b.contains("half=lower"))
+            .unwrap();
+        assert_eq!(
+            lower.0,
+            [3, 1, 0],
+            "seed {seed}: the door is on the porch's wall"
+        );
+        assert!(lower.1.contains("facing=north"));
+        assert_eq!(at(&v, 3, 1, -1), "air");
+        assert_eq!(at(&v, 3, 2, -1), "air");
+    }
+}
+
+#[test]
+fn r_awning_two_rows_of_roof_above_the_windows_on_any_floor() {
+    use hata_core::{Addition, Side};
+    let t = with_additions(
+        &[(0, 0, 0), (0, 1, 0)],
+        &[
+            ((0, 0, 0), Side::East, Addition::Awning),
+            ((0, 1, 0), Side::East, Addition::Awning),
+        ],
+        4,
+    );
+    let v = build_town(&t, &MEDIEVAL);
+    for floor in [0, 7] {
+        for z in 0..7 {
+            for (x, y) in [(7, floor + 4), (8, floor + 3)] {
+                let b = at(&v, x, y, z);
+                assert!(
+                    b.contains("_stairs") && b.contains("facing=west"),
+                    "({x},{y},{z}) {b}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn r_stairs_a_run_along_the_wall_to_a_door_upstairs() {
+    use hata_core::{Addition, Side};
+    for seed in 0..12 {
+        let t = with_additions(
+            &[(0, 0, 0), (0, 1, 0)],
+            &[((0, 0, 0), Side::North, Addition::Stairs)],
+            seed,
+        );
+        let v = build_town(&t, &MEDIEVAL);
+        // One block out from the north wall (z = −1), rising one a block eastward from the
+        // ground at x = −2 to a landing level with the upper floor at x = 5…6.
+        for (i, x) in (-2..=4).enumerate() {
+            let y = i as i32;
+            let b = at(&v, x, y, -1);
+            assert!(
+                b.contains("_stairs") && b.contains("facing=east"),
+                "seed {seed}: step ({x},{y},-1) {b}"
+            );
+            for below in 0..y {
+                assert!(!is_roof(at(&v, x, below, -1)) && at(&v, x, below, -1) != "air");
+            }
+            assert_eq!(
+                at(&v, x, y + 1, -1),
+                "air",
+                "seed {seed}: room above ({x},{},-1)",
+                y + 1
+            );
+        }
+        for x in [5, 6] {
+            assert!(
+                name(at(&v, x, 7, -1)).ends_with("_planks"),
+                "seed {seed}: landing x {x}"
+            );
+            for y in 0..7 {
+                assert_ne!(
+                    at(&v, x, y, -1),
+                    "air",
+                    "seed {seed}: the pier ({x},{y},-1)"
+                );
+            }
+        }
+        // The door upstairs, before the landing, with its way clear.
+        let upper: Vec<_> = doors(&v).into_iter().filter(|(p, _)| p[1] >= 7).collect();
+        assert_eq!(upper.len(), 2, "seed {seed}: {upper:?}");
+        assert!(upper.iter().any(|(p, b)| *p == [5, 8, 0]
+            && b.contains("half=lower")
+            && b.contains("facing=north")));
+        assert_eq!(at(&v, 5, 8, -1), "air");
+        assert_eq!(at(&v, 5, 9, -1), "air");
+        // R-DOOR: the ground door is never behind the stairs.
+        let ground = doors(&v)
+            .into_iter()
+            .find(|(p, b)| p[1] < 7 && b.contains("half=lower"))
+            .unwrap();
+        assert_ne!(
+            ground.0[2], 0,
+            "seed {seed}: the ground door on the stairs' wall"
+        );
+    }
+}
+
+#[test]
+fn r_additions_stand_only_while_their_side_is_a_wall() {
+    use hata_core::{Addition, Side};
+    // A porch on the east of (0,0,0) once (1,0,0) stands there, and stairs whose upper module
+    // is gone: neither is built; nothing of them shows.
+    let t = with_additions(
+        &[(0, 0, 0), (1, 0, 0)],
+        &[
+            ((0, 0, 0), Side::East, Addition::Porch),
+            ((1, 0, 0), Side::North, Addition::Stairs),
+        ],
+        3,
+    );
+    let v = build_town(&t, &MEDIEVAL);
+    assert_eq!(v, build(&plan(&[(0, 0, 0), (1, 0, 0)]), &MEDIEVAL, 3));
+    // Stairs whose upper floor has a module beside it on their side: no door to lead to.
+    let cells = [(0, 0, 0), (0, 1, 0), (0, 1, -1)];
+    let t = with_additions(&cells, &[((0, 0, 0), Side::North, Addition::Stairs)], 3);
+    assert_eq!(
+        build_town(&t, &MEDIEVAL),
+        build(&plan(&cells), &MEDIEVAL, 3)
+    );
+}
+
+#[test]
+fn r_rebuild_an_addition_rebuilds_only_its_house() {
+    use hata_core::{Addition, Side};
+    let cells = [(0, 0, 0), (6, 0, 0)];
+    let mut b = hata_gen::Builder::default();
+    b.build(&with_additions(&cells, &[], 2), &MEDIEVAL);
+    assert_eq!(b.houses_built(), 2);
+    let t = with_additions(&cells, &[((6, 0, 0), Side::West, Addition::Awning)], 2);
+    assert_eq!(b.build(&t, &MEDIEVAL), build_town(&t, &MEDIEVAL));
+    assert_eq!(b.houses_built(), 3, "only the house with the awning");
 }

@@ -1,3 +1,4 @@
+use crate::Additions;
 use crate::command::{Rerolls, Town};
 use crate::{Command, CommandError, Plan, Project, ProjectError, Style, style};
 
@@ -37,6 +38,11 @@ impl Document {
     /// How many times each house was rerolled, by the modules the rerolls named.
     pub fn rerolls(&self) -> &Rerolls {
         &self.town.rerolls
+    }
+
+    /// What stands against the walls.
+    pub fn additions(&self) -> &Additions {
+        &self.town.additions
     }
 
     /// The town: plan, seed and rerolls, as the commands so far left them.

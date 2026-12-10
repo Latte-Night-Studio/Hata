@@ -408,3 +408,78 @@ fn a_wider_brush_paints_a_square_around_the_pointer_where_it_may() {
     let stroke = Stroke::begin(Tool::Erase, 2, &town, &MEDIEVAL, on).unwrap();
     assert!(matches!(stroke.command(), Command::Erase { cells } if cells.len() == 2));
 }
+
+#[test]
+fn additions_stand_on_walls_where_their_kind_may_and_undo_takes_them_off() {
+    use hata_core::{Addition, Side};
+    let mut doc = Document::new(&MEDIEVAL);
+    doc.execute(build(&[c(0, 0, 0), c(1, 0, 0), c(0, 1, 0)]))
+        .unwrap();
+    let add = |cell, side, kind| Command::Add { cell, side, kind };
+    let refused = |doc: &mut Document, cmd: Command| {
+        let before = doc.town().clone();
+        let r = doc.execute(cmd);
+        assert_eq!(doc.town(), &before, "a refused command changes nothing");
+        r.is_err()
+    };
+    // Not a wall: (1,0,0) stands east of (0,0,0).
+    assert!(refused(
+        &mut doc,
+        add(c(0, 0, 0), Side::East, Addition::Porch)
+    ));
+    // A porch on the upper floor, stairs with no floor above, on no module: refused.
+    assert!(refused(
+        &mut doc,
+        add(c(0, 1, 0), Side::North, Addition::Porch)
+    ));
+    assert!(refused(
+        &mut doc,
+        add(c(1, 0, 0), Side::North, Addition::Stairs)
+    ));
+    assert!(refused(
+        &mut doc,
+        add(c(5, 0, 5), Side::North, Addition::Awning)
+    ));
+    // On walls: a porch on the ground, stairs under the upper module, an awning upstairs.
+    doc.execute(add(c(0, 0, 0), Side::North, Addition::Porch))
+        .unwrap();
+    doc.execute(add(c(0, 0, 0), Side::West, Addition::Stairs))
+        .unwrap();
+    doc.execute(add(c(0, 1, 0), Side::South, Addition::Awning))
+        .unwrap();
+    assert_eq!(doc.additions().len(), 3);
+    // One per wall side.
+    assert!(refused(
+        &mut doc,
+        add(c(0, 0, 0), Side::North, Addition::Awning)
+    ));
+    // Taking away only what is there.
+    let remove = |cell, side, kind| Command::Remove { cell, side, kind };
+    assert!(refused(
+        &mut doc,
+        remove(c(0, 0, 0), Side::North, Addition::Awning)
+    ));
+    doc.execute(remove(c(0, 0, 0), Side::North, Addition::Porch))
+        .unwrap();
+    assert!(!doc.additions().contains_key(&(c(0, 0, 0), Side::North)));
+    assert!(doc.undo());
+    assert_eq!(
+        doc.additions().get(&(c(0, 0, 0), Side::North)),
+        Some(&Addition::Porch)
+    );
+    // The journal keeps them, sides named as the game names them.
+    let json = doc.to_project().to_json();
+    assert!(json.contains("\"add\"") && json.contains("\"north\"") && json.contains("\"porch\""));
+    let replayed = Document::from_project(&Project::from_json(&json).unwrap()).unwrap();
+    assert_eq!(replayed.town(), doc.town());
+    // Every side maps to its face and back.
+    for side in Side::ALL {
+        assert_eq!(Side::of(side.face()), Some(side));
+    }
+    assert_eq!(Side::of(Face::PosY), None);
+    assert_eq!(
+        Side::North.face(),
+        Face::NegZ,
+        "north is −Z, as in the game"
+    );
+}
