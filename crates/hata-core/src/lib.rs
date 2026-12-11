@@ -16,7 +16,7 @@ pub mod style;
 
 pub use addition::{Addition, Additions, Side};
 pub use cell::{Cell, Face};
-pub use command::{Command, CommandError, Rerolls, Town};
+pub use command::{Births, Command, CommandError, Rerolls, Town};
 pub use document::Document;
 pub use pick::{Hit, Ray, pick, pick_at_level, plane_cell};
 pub use plan::Plan;

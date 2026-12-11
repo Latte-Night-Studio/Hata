@@ -4,8 +4,8 @@
 
 use std::collections::BTreeSet;
 
-use hata_core::{Additions, Cell, Plan, Rerolls, Town, style::MEDIEVAL};
-use hata_gen::{RoofProfile, Volume, build, build_town, looks};
+use hata_core::{Additions, Cell, Command, Document, Plan, Rerolls, Town, style::MEDIEVAL};
+use hata_gen::{RoofProfile, Volume, build, build_town, houses, looks};
 
 /// A town of this plan, seed and rerolls, with no additions.
 fn town(p: &Plan, seed: u64, rerolls: &Rerolls) -> Town {
@@ -483,6 +483,99 @@ fn r_seed_same_input_same_blocks_other_seeds_other_looks() {
         .map(|s| name(at(&build(&p, &MEDIEVAL, s), 0, 2, 3)).to_owned())
         .collect();
     assert!(looks.len() >= 2, "twenty seeds gave one wall: {looks:?}");
+}
+
+/// The look the town gives the house holding `cell`.
+fn look_of(t: &Town, cell: (i32, i32, i32)) -> String {
+    let cell = Cell::new(cell.0, cell.1, cell.2);
+    let i = houses(t.plan())
+        .iter()
+        .position(|h| h.modules.contains(&cell))
+        .expect("a house holds the cell");
+    format!("{:?}", looks(t, &MEDIEVAL)[i])
+}
+
+fn placed(doc: &mut Document, cells: &[(i32, i32, i32)]) {
+    let cells = cells.iter().map(|&(x, y, z)| Cell::new(x, y, z)).collect();
+    doc.execute(Command::Build { cells }).unwrap();
+}
+
+#[test]
+fn r_anchor_a_house_keeps_its_look_whichever_way_it_grows_and_while_it_is_painted() {
+    for seed in 1..=40 {
+        let mut doc = Document::new(&MEDIEVAL);
+        doc.execute(Command::Reseed { from: 0, to: seed }).unwrap();
+        placed(&mut doc, &[(0, 0, 0)]);
+        let look = look_of(doc.town(), (0, 0, 0));
+        for grown in [(-1, 0, 0), (0, 0, -1), (1, 0, 0), (0, 0, 1), (0, 1, 0)] {
+            let mut d = doc.clone();
+            placed(&mut d, &[grown]);
+            assert_eq!(houses(d.plan()).len(), 1);
+            assert_eq!(
+                look_of(d.town(), (0, 0, 0)),
+                look,
+                "seed {seed}: grown to {grown:?}"
+            );
+            // the same module still being painted (not in the journal yet)
+            let painting = doc.town().with_plan(d.plan().clone());
+            assert_eq!(
+                look_of(&painting, (0, 0, 0)),
+                look,
+                "seed {seed}: painting {grown:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn r_anchor_a_module_joining_two_houses_gives_them_the_older_ones_look() {
+    let mut differ = 0;
+    for seed in 1..=20 {
+        let mut doc = Document::new(&MEDIEVAL);
+        doc.execute(Command::Reseed { from: 0, to: seed }).unwrap();
+        placed(&mut doc, &[(2, 0, 0)]); // older, though not the smaller
+        placed(&mut doc, &[(0, 0, 0)]);
+        let (older, younger) = (
+            look_of(doc.town(), (2, 0, 0)),
+            look_of(doc.town(), (0, 0, 0)),
+        );
+        differ += usize::from(older != younger);
+        placed(&mut doc, &[(1, 0, 0)]);
+        assert_eq!(houses(doc.plan()).len(), 1);
+        assert_eq!(look_of(doc.town(), (0, 0, 0)), older, "seed {seed}");
+    }
+    assert!(
+        differ >= 15,
+        "the two houses looked alike in {} of 20 seeds",
+        20 - differ
+    );
+}
+
+#[test]
+fn r_anchor_the_builder_builds_again_when_only_the_oldest_module_changed() {
+    let mut moved = 0;
+    for seed in 1..=10 {
+        let mut doc = Document::new(&MEDIEVAL);
+        doc.execute(Command::Reseed { from: 0, to: seed }).unwrap();
+        placed(&mut doc, &[(0, 0, 0)]);
+        placed(&mut doc, &[(1, 0, 0)]);
+        let mut builder = hata_gen::Builder::default();
+        let before = builder.build(doc.town(), &MEDIEVAL);
+        // the same modules, but (0, 0, 0) is now the younger one: the look moves to (1, 0, 0)
+        doc.execute(Command::Erase {
+            cells: vec![Cell::new(0, 0, 0)],
+        })
+        .unwrap();
+        placed(&mut doc, &[(0, 0, 0)]);
+        let after = builder.build(doc.town(), &MEDIEVAL);
+        assert_eq!(
+            after,
+            build_town(doc.town(), &MEDIEVAL),
+            "seed {seed}: a kept house was served"
+        );
+        moved += usize::from(after != before);
+    }
+    assert!(moved >= 8, "the look moved in only {moved} of 10 seeds");
 }
 
 /// The topmost block of a column at or above y = 7.

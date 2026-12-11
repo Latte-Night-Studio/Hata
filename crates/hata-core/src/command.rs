@@ -43,24 +43,33 @@ pub enum Command {
 /// undoing gives the same house back.
 pub type Rerolls = BTreeMap<Cell, u32>;
 
+/// When each module was placed: the index in the journal of the `Build` command that placed it
+/// last, and its place among that command's cells (a stroke paints its first cell first). Only
+/// modules that stand are dated, and the dates are read from the journal, never kept on their
+/// own, so undo, redo and opening the file again give the same dates (R-ANCHOR).
+pub type Births = BTreeMap<Cell, (u64, u32)>;
+
 /// What commands change: the modules, the seed the houses are built from (0 at first), the
-/// houses rerolled since and the additions to their walls.
+/// houses rerolled since and the additions to their walls; and when each module was placed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Town {
     pub(crate) plan: Plan,
     pub(crate) seed: u64,
     pub(crate) rerolls: Rerolls,
     pub(crate) additions: Additions,
+    pub(crate) births: Births,
 }
 
 impl Town {
     /// A town made directly, not by commands: for building what is shown or tested.
+    /// Its modules are not dated: each house's look belongs to its smallest module.
     pub fn new(plan: Plan, seed: u64, rerolls: Rerolls, additions: Additions) -> Self {
         Town {
             plan,
             seed,
             rerolls,
             additions,
+            births: Births::new(),
         }
     }
 
@@ -90,6 +99,45 @@ impl Town {
     /// The reroll count kept on one module (0 when never rerolled there).
     pub fn rerolled(&self, cell: Cell) -> u32 {
         self.rerolls.get(&cell).copied().unwrap_or(0)
+    }
+
+    /// When each standing module was placed, as the journal says.
+    pub fn births(&self) -> &Births {
+        &self.births
+    }
+
+    /// The module a house's look belongs to (R-ANCHOR): the oldest of `modules`. A module added
+    /// to a house is younger than the house, so the house keeps its look whichever way it grows;
+    /// when a module joins two houses, the older house's look wins. Modules with no date (a
+    /// stroke still being painted, a town made directly) are younger than every dated one, and
+    /// among them the smallest comes first.
+    pub fn anchor(&self, modules: &[Cell]) -> Option<Cell> {
+        modules.iter().copied().min_by_key(|c| {
+            let born = self.births.get(c).copied().unwrap_or((u64::MAX, u32::MAX));
+            (born, *c)
+        })
+    }
+
+    /// Date the modules from the journal that made this town: each standing module by the last
+    /// `Build` that placed it.
+    pub(crate) fn date(&mut self, journal: &[Command]) {
+        let mut births = Births::new();
+        for (index, command) in journal.iter().enumerate() {
+            match command {
+                Command::Build { cells } => {
+                    for (place, &cell) in cells.iter().enumerate() {
+                        births.insert(cell, (index as u64, place as u32));
+                    }
+                }
+                Command::Erase { cells } => {
+                    for cell in cells {
+                        births.remove(cell);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.births = births;
     }
 }
 

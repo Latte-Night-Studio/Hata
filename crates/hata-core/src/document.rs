@@ -68,6 +68,7 @@ impl Document {
         command.apply(&mut self.town, self.style)?;
         self.done.push(command);
         self.undone.clear();
+        self.town.date(&self.done);
         Ok(())
     }
 
@@ -80,6 +81,7 @@ impl Document {
             .apply(&mut self.town, self.style)
             .expect("the inverse of an applied command applies");
         self.undone.push(command);
+        self.town.date(&self.done);
         true
     }
 
@@ -91,6 +93,7 @@ impl Document {
             .apply(&mut self.town, self.style)
             .expect("an undone command applies again");
         self.done.push(command);
+        self.town.date(&self.done);
         true
     }
 

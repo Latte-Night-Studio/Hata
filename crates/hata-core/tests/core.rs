@@ -483,3 +483,61 @@ fn additions_stand_on_walls_where_their_kind_may_and_undo_takes_them_off() {
         "north is −Z, as in the game"
     );
 }
+
+/// R-ANCHOR: every standing module is dated by the last `Build` that placed it, from the journal
+/// alone, so undo, redo and opening the file again give the same dates; a house's look belongs
+/// to its oldest module, and a stroke's first cell is older than the rest of the stroke.
+#[test]
+fn r_anchor_modules_are_dated_by_the_journal_and_the_oldest_carries_the_look() {
+    let mut doc = Document::new(&MEDIEVAL);
+    doc.execute(build(&[c(0, 0, 0)])).unwrap();
+    doc.execute(build(&[c(-1, 0, 0), c(-2, 0, 0)])).unwrap();
+    let house = [c(-2, 0, 0), c(-1, 0, 0), c(0, 0, 0)];
+    assert_eq!(
+        doc.town().anchor(&house),
+        Some(c(0, 0, 0)),
+        "the first module, not the smallest"
+    );
+    let dates = doc.town().births().clone();
+    assert_eq!(
+        dates.get(&c(-1, 0, 0)),
+        Some(&(1, 0)),
+        "a stroke's first cell is its oldest"
+    );
+    assert_eq!(dates.get(&c(-2, 0, 0)), Some(&(1, 1)));
+
+    // undo and redo, erase and its undo: the dates are those of the journal each time
+    doc.undo();
+    assert_eq!(doc.town().births().len(), 1);
+    doc.redo();
+    assert_eq!(doc.town().births(), &dates);
+    doc.execute(erase(&[c(0, 0, 0)])).unwrap();
+    assert_eq!(doc.town().anchor(&house[..2]), Some(c(-1, 0, 0)));
+    assert!(
+        !doc.town().births().contains_key(&c(0, 0, 0)),
+        "an erased module has no date"
+    );
+    doc.undo();
+    assert_eq!(
+        doc.town().births(),
+        &dates,
+        "undoing an erase gives the old dates back"
+    );
+    let again = Document::from_project(&doc.to_project()).unwrap();
+    assert_eq!(
+        again.town(),
+        doc.town(),
+        "the file replays to the same dates"
+    );
+
+    // a module placed again after it was erased is a new one: the house's look moves on
+    doc.execute(erase(&[c(0, 0, 0)])).unwrap();
+    doc.execute(build(&[c(0, 0, 0)])).unwrap();
+    assert_eq!(doc.town().anchor(&house), Some(c(-1, 0, 0)));
+
+    // modules not dated (a stroke being painted) are younger than every dated one
+    let shown = doc
+        .town()
+        .with_plan([c(-3, 0, 0)].into_iter().chain(house).collect());
+    assert_eq!(shown.anchor(&[c(-3, 0, 0), c(-2, 0, 0)]), Some(c(-2, 0, 0)));
+}

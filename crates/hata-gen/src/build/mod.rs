@@ -1,8 +1,9 @@
 //! Building: from the measured frame to blocks (`CONCEPT.md`, «Конвеєр»). Passes run in order
 //! over each house: shell (floors, walls, posts, beams), roof, openings (door, windows),
 //! chimney, extras; then every stair takes its shape from its neighbours. Each house has its
-//! own dice, seeded from the town's seed and the house's first module, so equal shapes come
-//! out different and the same input always gives the same blocks.
+//! own dice, seeded from the town's seed and the house's oldest module (R-ANCHOR), so equal
+//! shapes come out different, a house keeps its look as it grows, and the same input always
+//! gives the same blocks.
 
 mod additions;
 mod dice;
@@ -43,11 +44,16 @@ fn reroll_count(rerolls: &Rerolls, house: &House) -> u64 {
         .fold(0u64, u64::wrapping_add)
 }
 
-/// The dice of one house: from the town's seed and the house's first module, rolled on by the
-/// rerolls counted on its modules (R-SEED, R-REROLL).
-fn house_dice(seed: u64, rerolls: &Rerolls, house: &House) -> Dice {
-    let first = house.modules[0];
-    Dice::new(seed, [first.x, first.y, first.z]).rerolled(reroll_count(rerolls, house))
+/// The module a house's look belongs to: its oldest (R-ANCHOR).
+fn anchor(town: &Town, house: &House) -> Cell {
+    town.anchor(&house.modules).expect("a house has a module")
+}
+
+/// The dice of one house: from the town's seed and the house's oldest module, rolled on by the
+/// rerolls counted on its modules (R-SEED, R-ANCHOR, R-REROLL).
+fn house_dice(town: &Town, house: &House) -> Dice {
+    let a = anchor(town, house);
+    Dice::new(town.seed(), [a.x, a.y, a.z]).rerolled(reroll_count(town.rerolls(), house))
 }
 
 /// What every house of the plan looks like, in the order of [`houses`]: the palette
@@ -55,7 +61,7 @@ fn house_dice(seed: u64, rerolls: &Rerolls, house: &House) -> Dice {
 pub fn looks(town: &Town, style: &Style) -> Vec<Palette> {
     houses(town.plan())
         .iter()
-        .map(|house| palette(style, &mut house_dice(town.seed(), town.rerolls(), house)))
+        .map(|house| palette(style, &mut house_dice(town, house)))
         .collect()
 }
 
@@ -83,13 +89,15 @@ pub fn build_town(town: &Town, style: &Style) -> Volume {
 /// ground, eaves and extras reach into the next cell.
 const REACH: i32 = 2;
 
-/// Everything a house's blocks depend on (R-REBUILD): its modules, the modules of the plan within
-/// its reach, the additions to its walls, the style, the seed and its reroll count.
+/// Everything a house's blocks depend on (R-REBUILD): its modules and the oldest of them, the
+/// modules of the plan within its reach, the additions to its walls, the style, the seed and its
+/// reroll count.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct HouseKey {
     style: &'static str,
     seed: u64,
     rerolls: u64,
+    anchor: Cell,
     modules: Vec<Cell>,
     around: Vec<Cell>,
     additions: Vec<(Cell, Side, Addition)>,
@@ -116,6 +124,7 @@ impl HouseKey {
             style: style.id,
             seed,
             rerolls: reroll_count(rerolls, house),
+            anchor: anchor(town, house),
             modules: house.modules.clone(),
             around: around.into_iter().collect(),
             additions: town
@@ -171,7 +180,7 @@ impl Builder {
                 Some(blocks) => blocks,
                 None => {
                     self.built += 1;
-                    Arc::new(build_house(&cx, town.rerolls(), house))
+                    Arc::new(build_house(&cx, town, house))
                 }
             };
             for (at, state) in blocks.iter() {
@@ -186,9 +195,9 @@ impl Builder {
 }
 
 /// One house's blocks, built on their own: the passes read only this house's blocks and the plan.
-fn build_house(cx: &Context, rerolls: &Rerolls, house: &House) -> Volume {
+fn build_house(cx: &Context, town: &Town, house: &House) -> Volume {
     let mut volume = Volume::default();
-    let mut dice = house_dice(cx.seed, rerolls, house);
+    let mut dice = house_dice(town, house);
     let palette = palette(cx.style, &mut dice);
     let job = passes::Job {
         cx,
